@@ -442,11 +442,31 @@ func TestLunlunLink(t *testing.T) {
 		t.Fatalf("over quota with files: %v %v", full, err)
 	}
 
-	// From lunlun.io into the cabinet with a ticket; once only.
-	tok := maillink.Sign(secret, u.ID, time.Now())
+	// From lunlun.io into the cabinet: /sso/begin marks the browser, the
+	// ticket is accepted with that mark only, and once.
+	rec = httptest.NewRecorder()
+	s.router.ServeHTTP(rec, httptest.NewRequest("GET", "/sso/begin", nil))
+	var mark *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "mail_sso" {
+			mark = c
+		}
+	}
+	if mark == nil || !strings.Contains(rec.Header().Get("Location"), "/sso/issue?s="+mark.Value) {
+		t.Fatalf("begin: %v %q", mark, rec.Header().Get("Location"))
+	}
+	tok := maillink.Sign(secret, u.ID, maillink.AudMail, mark.Value, time.Now())
+	// Someone else's browser (no mark) with the same link: not signed in.
+	rec = httptest.NewRecorder()
+	s.router.ServeHTTP(rec, httptest.NewRequest("GET", "/sso?t="+tok, nil))
+	if loc := rec.Header().Get("Location"); loc != "/login" {
+		t.Fatalf("ticket without the mark: %q", loc)
+	}
 	for i, want := range []string{"/domains", "/login"} {
+		req := httptest.NewRequest("GET", "/sso?t="+tok, nil)
+		req.AddCookie(&http.Cookie{Name: "mail_sso", Value: mark.Value})
 		rec = httptest.NewRecorder()
-		s.router.ServeHTTP(rec, httptest.NewRequest("GET", "/sso?t="+tok, nil))
+		s.router.ServeHTTP(rec, req)
 		if loc := rec.Header().Get("Location"); loc != want {
 			t.Fatalf("sso try %d: %d → %q, want %q", i, rec.Code, loc, want)
 		}

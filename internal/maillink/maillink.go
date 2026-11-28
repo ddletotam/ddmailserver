@@ -30,9 +30,39 @@ const TicketTTL = 60 * time.Second
 var ErrBadTicket = errors.New("bad or expired ticket")
 
 type ticket struct {
-	User  int64  `json:"u"`
-	Exp   int64  `json:"e"`
+	User  int64  `json:"u"` // id учётки на той стороне, куда входят
+	Exp   int64  `json:"e"` // unix-секунды
 	Nonce string `json:"n"`
+	State string `json:"s"` // метка браузера, начавшего вход (cookie принимающей стороны)
+	Aud   string `json:"a"` // куда пропуск: AudLunlun или AudMail
+}
+
+// Стороны, куда выдаётся пропуск: пропуск в одну не принимается другой.
+const (
+	AudLunlun = "lunlun"
+	AudMail   = "mail"
+)
+
+// StateCookieTTL — сколько живёт метка начатого входа.
+const StateCookieTTL = 2 * time.Minute
+
+// NewState — метка начатого входа: принимающая сторона кладёт её в cookie,
+// выдающая вписывает в пропуск. Пропуск без «своей» метки не принимается —
+// иначе чужой пропуск по ссылке молча входил бы в чужую учётку (login CSRF,
+// проверка 2026-11-28).
+func NewState() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ValidState — похоже ли на метку из NewState.
+func ValidState(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func mac(secret []byte, payload string) []byte {
@@ -41,32 +71,39 @@ func mac(secret []byte, payload string) []byte {
 	return h.Sum(nil)
 }
 
-// Sign выдаёт пропуск для учётки user (id на принимающей стороне).
-func Sign(secret []byte, user int64, now time.Time) string {
+// ticketKey — ключ подписи пропусков, отдельный от секрета внутреннего API.
+func ticketKey(secret []byte) []byte { return mac(secret, "maillink ticket v2") }
+
+// Sign выдаёт пропуск для учётки user (id на принимающей стороне aud) браузеру
+// с меткой state.
+func Sign(secret []byte, user int64, aud, state string, now time.Time) string {
 	nb := make([]byte, 12)
 	_, _ = rand.Read(nb)
-	raw, _ := json.Marshal(ticket{User: user, Exp: now.Add(TicketTTL).Unix(), Nonce: hex.EncodeToString(nb)})
+	raw, _ := json.Marshal(ticket{User: user, Exp: now.Add(TicketTTL).Unix(), Nonce: hex.EncodeToString(nb), State: state, Aud: aud})
 	p := base64.RawURLEncoding.EncodeToString(raw)
-	return p + "." + base64.RawURLEncoding.EncodeToString(mac(secret, p))
+	return p + "." + base64.RawURLEncoding.EncodeToString(mac(ticketKey(secret), p))
 }
 
-// Verifier принимает каждый пропуск один раз.
+// Verifier проверяет пропуска; каждый принимается один раз.
 type Verifier struct {
 	secret []byte
 	mu     sync.Mutex
-	used   map[string]int64
+	used   map[string]int64 // nonce → exp
 }
 
-func NewVerifier(secret []byte) *Verifier { return &Verifier{secret: secret, used: map[string]int64{}} }
+func NewVerifier(secret []byte) *Verifier {
+	return &Verifier{secret: secret, used: map[string]int64{}}
+}
 
-// Verify возвращает id учётки из пропуска.
-func (v *Verifier) Verify(token string, now time.Time) (int64, error) {
+// Verify возвращает id учётки из пропуска для стороны aud, если он выдан
+// браузеру с меткой state.
+func (v *Verifier) Verify(token, aud, state string, now time.Time) (int64, error) {
 	p, sig, ok := strings.Cut(token, ".")
-	if !ok || len(v.secret) == 0 {
+	if !ok || len(v.secret) == 0 || !ValidState(state) {
 		return 0, ErrBadTicket
 	}
 	got, err := base64.RawURLEncoding.DecodeString(sig)
-	if err != nil || !hmac.Equal(got, mac(v.secret, p)) {
+	if err != nil || !hmac.Equal(got, mac(ticketKey(v.secret), p)) {
 		return 0, ErrBadTicket
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(p)
@@ -74,7 +111,8 @@ func (v *Verifier) Verify(token string, now time.Time) (int64, error) {
 		return 0, ErrBadTicket
 	}
 	var t ticket
-	if json.Unmarshal(raw, &t) != nil || t.User <= 0 || t.Nonce == "" || now.Unix() > t.Exp {
+	if json.Unmarshal(raw, &t) != nil || t.User <= 0 || t.Nonce == "" || now.Unix() > t.Exp ||
+		t.Aud != aud || !hmac.Equal([]byte(t.State), []byte(state)) {
 		return 0, ErrBadTicket
 	}
 	v.mu.Lock()

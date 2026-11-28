@@ -16,8 +16,14 @@ import (
 // Связка с lunlun.io (internal/maillink, docs/lunlun-bot-plan.md).
 //
 //	GET /api/link/v1/space/{user}  — для lunlun: квота и место почты (напрямую на 127.0.0.1, с секретом)
-//	GET /sso/lunlun                — из кабинета почты в файлы, без пароля
-//	GET /sso?t=<пропуск>           — из lunlun.io в кабинет почты, без пароля
+//
+// Переход без пароля — как OAuth с state: принимающая сторона сначала ставит
+// браузеру метку (cookie), выдающая вписывает её в пропуск, и пропуск
+// принимается только этим браузером (иначе ссылка с чужим пропуском молча
+// входила бы в чужую учётку — проверка 2026-11-28).
+//
+//	в файлы:  /sso/lunlun → lunlun.io/sso/begin (метка) → /sso/issue?s= → lunlun.io/sso?t=
+//	в почту:  /sso/begin (метка) → lunlun.io/sso/issue?s= → /sso?t=
 
 type lunlunLink struct {
 	client   *maillink.Lunlun
@@ -35,6 +41,14 @@ func (s *Server) SetLunlun(c *maillink.Lunlun) {
 func (s *Server) registerLunlunRoutes() {
 	s.router.HandleFunc("/api/link/v1/space/{user:[0-9]+}", s.handleLinkSpace).Methods("GET")
 	s.router.HandleFunc("/sso", s.handleSSOFromLunlun).Methods("GET")
+	s.router.HandleFunc("/sso/begin", s.handleSSOBegin).Methods("GET")
+}
+
+const ssoStateCookie = "mail_sso"
+
+// lunlunURL is a path on lunlun.io next to its /sso.
+func (l *lunlunLink) lunlunURL(path string) string {
+	return strings.TrimSuffix(l.client.SSO, "/sso") + path
 }
 
 func (s *Server) handleLinkSpace(w http.ResponseWriter, r *http.Request) {
@@ -55,10 +69,22 @@ func (s *Server) handleLinkSpace(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, sp)
 }
 
-// HandleSSOToLunlun: the cabinet's «Файлы» — into lunlun.io without a password.
+// HandleSSOToLunlun: the cabinet's «Файлы» — lunlun.io marks the browser
+// first and sends it back to /sso/issue.
 func (s *Server) HandleSSOToLunlun(w http.ResponseWriter, r *http.Request) {
+	if s.lunlun == nil {
+		http.Redirect(w, r, "https://lunlun.io", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, s.lunlun.lunlunURL("/sso/begin"), http.StatusSeeOther)
+}
+
+// HandleSSOIssue gives the signed-in user a ticket into lunlun.io for the
+// browser lunlun.io marked with s.
+func (s *Server) HandleSSOIssue(w http.ResponseWriter, r *http.Request) {
 	user := s.GetUserFromContext(r.Context())
-	if s.lunlun == nil || user == nil {
+	state := r.URL.Query().Get("s")
+	if s.lunlun == nil || user == nil || !maillink.ValidState(state) {
 		http.Redirect(w, r, "https://lunlun.io", http.StatusSeeOther)
 		return
 	}
@@ -66,16 +92,37 @@ func (s *Server) HandleSSOToLunlun(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://lunlun.io", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, s.lunlun.client.SSO+"?t="+maillink.Sign(s.lunlun.client.Secret, user.ID, time.Now()), http.StatusSeeOther)
+	t := maillink.Sign(s.lunlun.client.Secret, user.ID, maillink.AudLunlun, state, time.Now())
+	http.Redirect(w, r, s.lunlun.client.SSO+"?t="+t, http.StatusSeeOther)
 }
 
-// handleSSOFromLunlun: «Почта» in lunlun.io — into the mail cabinet.
+// handleSSOBegin: «Почта» in lunlun.io — mark this browser, then ask
+// lunlun.io for a ticket.
+func (s *Server) handleSSOBegin(w http.ResponseWriter, r *http.Request) {
+	if s.lunlun == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	state := maillink.NewState()
+	http.SetCookie(w, &http.Cookie{Name: ssoStateCookie, Value: state, Path: "/sso", HttpOnly: true, Secure: true,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(maillink.StateCookieTTL.Seconds())})
+	http.Redirect(w, r, s.lunlun.lunlunURL("/sso/issue")+"?s="+state, http.StatusSeeOther)
+}
+
+// handleSSOFromLunlun: the ticket from lunlun.io, accepted only by the
+// browser /sso/begin marked.
 func (s *Server) handleSSOFromLunlun(w http.ResponseWriter, r *http.Request) {
 	if s.lunlun == nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	id, err := s.lunlun.verifier.Verify(r.URL.Query().Get("t"), time.Now())
+	state := ""
+	if c, err := r.Cookie(ssoStateCookie); err == nil {
+		state = c.Value
+	}
+	http.SetCookie(w, &http.Cookie{Name: ssoStateCookie, Value: "", Path: "/sso", HttpOnly: true, Secure: true,
+		SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	id, err := s.lunlun.verifier.Verify(r.URL.Query().Get("t"), maillink.AudMail, state, time.Now())
 	if err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return

@@ -350,6 +350,7 @@ func (s *Server) setupRoutes() {
 	web.HandleFunc("/domains", s.HandleMyDomainsPage).Methods("GET")
 	web.HandleFunc("/billing", s.HandleMyBillingPage).Methods("GET")
 	web.HandleFunc("/sso/lunlun", s.HandleSSOToLunlun).Methods("GET")
+	web.HandleFunc("/sso/issue", s.HandleSSOIssue).Methods("GET")
 	web.HandleFunc("/domains/add", s.HandleMyAddDomain).Methods("POST")
 	web.HandleFunc("/domains/{id:[0-9]+}/verify", s.HandleMyVerifyDomain).Methods("POST")
 	web.HandleFunc("/domains/{id:[0-9]+}/delete", s.HandleMyDeleteDomain).Methods("POST")
