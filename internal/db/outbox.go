@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/ddletotam/ddmailserver/internal/models"
@@ -9,8 +10,27 @@ import (
 )
 
 // CreateOutboxMessage creates a new outbox message
+//
+// The limits are checked and the row inserted in one transaction holding the
+// sender's billing owner locked: checked apart, parallel sends all passed
+// the check before any of them was counted (review 2026-11-28).
 func (db *DB) CreateOutboxMessage(msg *models.OutboxMessage) error {
-	if err := checkSendLimit(db, msg); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	owner, err := billingOwner(tx, msg.UserID)
+	if err != nil {
+		return err
+	}
+	if err := lockUser(tx, owner); err != nil {
+		return err
+	}
+	if err := checkSendLimit(tx, msg); err != nil {
+		if errors.Is(err, ErrSendStopped) {
+			_ = tx.Commit() // keep the notice the autostop queued for the bot
+		}
 		return err
 	}
 	msg.CreatedAt = timeutil.Now()
@@ -30,7 +50,7 @@ func (db *DB) CreateOutboxMessage(msg *models.OutboxMessage) error {
 		accountID = nil
 	}
 
-	err := db.QueryRow(
+	err = tx.QueryRow(
 		query,
 		msg.UserID, accountID, msg.From, msg.To, msg.Cc, msg.Bcc,
 		msg.Subject, msg.Body, msg.BodyHTML, msg.RawEmail,
@@ -41,7 +61,7 @@ func (db *DB) CreateOutboxMessage(msg *models.OutboxMessage) error {
 		return fmt.Errorf("failed to create outbox message: %w", err)
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // GetPendingOutboxMessages retrieves pending messages that are due: after a

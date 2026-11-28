@@ -4,8 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/ddletotam/ddmailserver/internal/addrlist"
 	"log"
-	"net/mail"
 	"strconv"
 	"strings"
 
@@ -103,27 +103,14 @@ func freeTierLimits(since, now int64) (msgs, rcpts int) {
 	return msgs, rcpts
 }
 
-// recipientAddrs extracts lower-cased addresses from To/Cc/Bcc header values.
+// recipientAddrs extracts lower-cased addresses from To/Cc/Bcc header values
+// exactly as sending does (addrlist.Split): counted differently, a crafted
+// list would be one recipient for the limit and many for delivery.
 func recipientAddrs(fields ...string) []string {
 	var out []string
 	for _, f := range fields {
-		if strings.TrimSpace(f) == "" {
-			continue
-		}
-		if list, err := mail.ParseAddressList(f); err == nil {
-			for _, a := range list {
-				out = append(out, strings.ToLower(a.Address))
-			}
-			continue
-		}
-		for _, part := range strings.Split(f, ",") {
-			part = strings.TrimSpace(part)
-			if i := strings.LastIndexByte(part, '<'); i >= 0 {
-				part = strings.TrimSuffix(part[i+1:], ">")
-			}
-			if part != "" {
-				out = append(out, strings.ToLower(part))
-			}
+		for _, a := range addrlist.Split(f) {
+			out = append(out, strings.ToLower(a))
 		}
 	}
 	return out
@@ -145,8 +132,7 @@ func checkFreeTierSend(q querier, msg *models.OutboxMessage) error {
 	// Autostop applies to every account of the service, paid or not: a paid
 	// feature must never buy a way around spam protection.
 	var bounced int
-	if err := q.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id IN `+ownedUsers+` AND delivery_status = 'failed'
-		AND delivery_reason IN ('mailbox_unavailable', 'domain_not_found') AND created_at > $2`,
+	if err := q.QueryRow(`SELECT COUNT(DISTINCT address) FROM send_failures WHERE user_id = $1 AND created_at > $2`,
 		owner, now-24*3600*1000).Scan(&bounced); err != nil {
 		return fmt.Errorf("undeliverable mail: %w", err)
 	}
@@ -161,9 +147,12 @@ func checkFreeTierSend(q querier, msg *models.OutboxMessage) error {
 	}
 
 	maxMsgs, maxRcpts := freeTierLimits(since, now)
+	warm := since <= 1 || now-since >= FreeWarmupDays*24*3600*1000
+	// Raised limits only after the warm-up week: a fresh account that pays at
+	// once is exactly what a bulk sender looks like.
 	if paid, err := hasEntitlement(q, owner, FeatureSendLimits); err != nil {
 		return err
-	} else if paid {
+	} else if paid && warm {
 		// Raised limits, not none: an ordinary person never reaches them, a
 		// bulk sender does.
 		maxMsgs, maxRcpts = PaidSendPerDay, PaidRecipientsPerDay
@@ -314,4 +303,30 @@ func (db *DB) MailboxOverQuota(principalID int64) (bool, error) {
 		return false, fmt.Errorf("mailbox usage: %w", err)
 	}
 	return used >= limit*1024*1024, nil
+}
+
+// autostopReasons: failures that count toward the autostop — the address does
+// not exist, or the receiving server refused the message (spam, policy).
+var autostopReasons = map[string]bool{
+	"mailbox_unavailable": true, "domain_not_found": true, "no_mail_domain": true, "rejected": true,
+}
+
+// RecordSendFailures records the recipients a message of userID could not be
+// delivered to for good (address → outbox.Reason*), under the billing owner.
+func (db *DB) RecordSendFailures(userID int64, failures map[string]string) error {
+	owner, err := billingOwner(db, userID)
+	if err != nil {
+		return err
+	}
+	now := timeutil.Now()
+	for addr, reason := range failures {
+		if !autostopReasons[reason] {
+			continue
+		}
+		if _, err := db.Exec(`INSERT INTO send_failures (user_id, address, reason, created_at) VALUES ($1, $2, $3, $4)`,
+			owner, strings.ToLower(addr), reason, now); err != nil {
+			return fmt.Errorf("record send failure: %w", err)
+		}
+	}
+	return nil
 }

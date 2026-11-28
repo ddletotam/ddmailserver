@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,9 +18,14 @@ import (
 
 func TestRecipientAddrs(t *testing.T) {
 	got := recipientAddrs(`"Вася" <Vasya@Example.com>, petya@example.com`, "", "bad <x@y.z")
-	want := []string{"vasya@example.com", "petya@example.com", "x@y.z"}
+	// As sending reads it (addrlist.Split): an unclosed bracket stays as is.
+	want := []string{"vasya@example.com", "petya@example.com", "bad <x@y.z"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("recipientAddrs = %v, want %v", got, want)
+	}
+	// A crafted list is counted as delivered: each entry's first <...>.
+	if got := recipientAddrs(`<n1@x.test> <friend@y.test>, <n2@x.test> <friend@y.test>`); fmt.Sprint(got) != "[n1@x.test n2@x.test]" {
+		t.Fatalf("crafted list counted as %v", got)
 	}
 }
 
@@ -86,9 +93,15 @@ func TestFreeTierSendLimits(t *testing.T) {
 		t.Fatalf("26th message: %v", err)
 	}
 
-	// The paid feature lifts the free-tier limits.
+	// The paid feature lifts the free-tier limits — after the warm-up week only.
 	if _, err := raw.Exec(`INSERT INTO subscriptions (user_id, feature, price, paid_until, status, created_at, updated_at) VALUES ($1, $2, 1, $3, 'active', 0, 0)`,
 		fresh, FeatureSendLimits, timeutil.Now()+3600*1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(fresh, "someone-new@example.com"); !errors.Is(err, ErrSendLimit) {
+		t.Fatalf("paid in the warm-up week: %v", err)
+	}
+	if _, err := raw.Exec(`UPDATE users SET created_at = $2 WHERE id = $1`, fresh, timeutil.Now()-8*24*3600*1000); err != nil {
 		t.Fatal(err)
 	}
 	if err := send(fresh, "someone-new@example.com"); err != nil {
@@ -130,13 +143,16 @@ func TestFreeTierSendLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One message to FreeBounceStop dead addresses is FreeBounceStop failures.
+	dead := map[string]string{}
 	for i := 0; i < FreeBounceStop; i++ {
-		if _, err := raw.Exec(`INSERT INTO messages (user_id, folder_id, message_id, from_addr, uid, subject, created_at, delivery_status, delivery_reason)
-			VALUES ($1, $2, $3, 'a@b.c', $4, 'x', $5, 'failed', 'mailbox_unavailable')`,
-			bouncy, sentFolder.ID, fmt.Sprintf("<b%d-%d@test>", tag, i), i+1, timeutil.Now()); err != nil {
-			t.Fatal(err)
-		}
+		dead[fmt.Sprintf("dead%d@example.com", i)] = "mailbox_unavailable"
 	}
+	dead["slow@example.com"] = "temporary" // not counted
+	if err := d.RecordSendFailures(bouncy, dead); err != nil {
+		t.Fatal(err)
+	}
+	_ = sentFolder
 	for i := 0; i < 2; i++ {
 		if err := send(bouncy, "ok@example.com"); !errors.Is(err, ErrSendStopped) || !errors.Is(err, ErrSendLimit) {
 			t.Fatalf("after bounces, try %d: %v", i, err)
@@ -193,5 +209,26 @@ func TestFreeTierSendLimits(t *testing.T) {
 		_, _ = raw.Exec(`DELETE FROM telegram_links WHERE user_id = $1`, id)
 		_, _ = raw.Exec(`DELETE FROM folders WHERE user_id = $1`, id)
 		_, _ = raw.Exec(`DELETE FROM users WHERE id = $1`, id)
+	}
+}
+
+// Parallel sends must not all pass the check before any is counted.
+func TestFreeTierParallelSends(t *testing.T) {
+	d, raw, uid := billingEnv(t) // a service user past the warm-up week
+	t.Cleanup(func() { _, _ = raw.Exec(`DELETE FROM outbox_messages WHERE user_id = $1`, uid) })
+	var wg sync.WaitGroup
+	var ok atomic.Int32
+	for i := 0; i < 60; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if d.CreateOutboxMessage(&models.OutboxMessage{UserID: uid, From: "a@b.c", To: fmt.Sprintf("p%d@example.com", i), Subject: "s", Status: "pending"}) == nil {
+				ok.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if n := ok.Load(); n != FreeRecipientsPerDay {
+		t.Fatalf("%d parallel sends accepted, want %d", n, FreeRecipientsPerDay)
 	}
 }

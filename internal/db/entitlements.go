@@ -66,7 +66,9 @@ func (db *DB) OutboundClass(userID int64) (string, error) {
 		effective("$2")+`)`, userID, timeutil.Now()).Scan(&paid); err != nil {
 		return "", fmt.Errorf("outbound class of user %d: %w", userID, err)
 	}
-	if paid {
+	// The paid route is for accounts past the warm-up week: buying any
+	// feature on day one must not move a fresh account onto the cleaner IP.
+	if paid && (since <= 1 || timeutil.Now()-since >= FreeWarmupDays*24*3600*1000) {
 		return OutboundPaid, nil
 	}
 	return OutboundFree, nil

@@ -105,7 +105,7 @@ func (t *DirectSendTask) postToLists(msg *models.OutboxMessage, raw []byte, reci
 			pending = append(pending, pendingRecipient{address: addr, err: err})
 			continue
 		}
-		failed = append(failed, FailedRecipient{Address: addr, Status: "5.7.1", Reason: outbox.ReasonRejected,
+		failed = append(failed, FailedRecipient{Address: addr, Status: "5.7.1", Reason: outbox.ReasonOther,
 			Diagnostic: "smtp; 550 5.7.1 " + why, Detail: why})
 	}
 	return rest, delivered, failed, pending
@@ -375,6 +375,18 @@ func (t *DirectSendTask) Execute(ctx context.Context) error {
 	// Terminal: everyone is either delivered or definitely failed.
 	if len(failed) > 0 {
 		bounceToSender(t.local, t.hostname, msg, original, failed, t.now())
+		// The autostop counts these per address (db.RecordSendFailures).
+		if r, ok := t.store.(interface {
+			RecordSendFailures(int64, map[string]string) error
+		}); ok {
+			fs := map[string]string{}
+			for _, f := range failed {
+				fs[f.Address] = f.Reason
+			}
+			if err := r.RecordSendFailures(msg.UserID, fs); err != nil {
+				log.Printf("Message %d: %v", msg.ID, err)
+			}
+		}
 	}
 	summary := failureSummary(failed)
 
