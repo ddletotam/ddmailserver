@@ -6,12 +6,15 @@ import (
 )
 
 func TestBounceAddressRoundTrip(t *testing.T) {
-	a := BounceAddress(42, "news+x@example.com")
-	l, id, ok := ParseBounceAddress(a)
-	if !ok || id != 42 || l != "news+x@example.com" {
-		t.Fatalf("%s → %q %d %v", a, l, id, ok)
+	a := BounceAddress(42, "news+x@example.com", "tok")
+	l, id, tag, ok := ParseBounceAddress(a)
+	if !ok || id != 42 || l != "news+x@example.com" || tag != BounceTag(42, "tok") || tag == BounceTag(42, "other") {
+		t.Fatalf("%s → %q %d %q %v", a, l, id, tag, ok)
 	}
-	if _, _, ok := ParseBounceAddress("news@example.com"); ok {
+	if _, _, _, ok := ParseBounceAddress("news+b42@example.com"); ok {
+		t.Fatal("address without a tag parsed")
+	}
+	if _, _, _, ok := ParseBounceAddress("news@example.com"); ok {
 		t.Fatal("plain address parsed as VERP")
 	}
 }

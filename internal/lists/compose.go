@@ -5,6 +5,8 @@ package lists
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -56,10 +58,19 @@ func DeliveryOfMessageID(mid string) (int64, bool) {
 }
 
 // BounceAddress is the envelope sender of a list letter (VERP): a bounce
-// coming back to it names the delivery.
-func BounceAddress(deliveryID int64, listAddr string) string {
+// coming back to it names the delivery. The tag is an HMAC keyed by the
+// subscriber's link token, so a bounce can't be forged for a delivery id
+// guessed from the sequence (review 2026-11-28).
+func BounceAddress(deliveryID int64, listAddr, token string) string {
 	local, domain, _ := strings.Cut(listAddr, "@")
-	return fmt.Sprintf("%s+b%d@%s", local, deliveryID, domain)
+	return fmt.Sprintf("%s+b%d-%s@%s", local, deliveryID, BounceTag(deliveryID, token), domain)
+}
+
+// BounceTag is the HMAC part of a VERP address.
+func BounceTag(deliveryID int64, token string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	fmt.Fprintf(m, "list-bounce:%d", deliveryID)
+	return hex.EncodeToString(m.Sum(nil))[:12]
 }
 
 func (l Letter) commonHeaders(w *strings.Builder, subject string) {

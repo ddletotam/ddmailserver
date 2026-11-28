@@ -13,6 +13,7 @@ import (
 	"github.com/ddletotam/ddmailserver/internal/db"
 	"github.com/ddletotam/ddmailserver/internal/dkimsign"
 	"github.com/ddletotam/ddmailserver/internal/logmask"
+	"github.com/ddletotam/ddmailserver/internal/outbox"
 	"github.com/ddletotam/ddmailserver/internal/parser"
 	smtpclient "github.com/ddletotam/ddmailserver/internal/smtp/client"
 	"github.com/ddletotam/ddmailserver/internal/smtp/localdelivery"
@@ -22,7 +23,7 @@ import (
 type Store interface {
 	ClaimListDeliveries(limit int) ([]db.ListDelivery, error)
 	ListIssueRaw(issueID int64) ([]byte, error)
-	FinishListDelivery(d db.ListDelivery, sendErr error, permanent bool) error
+	FinishListDelivery(d db.ListDelivery, sendErr error, kind string) error
 }
 
 // Route is where a list owner's letters leave from: source IP and its EHLO
@@ -93,11 +94,11 @@ func (s *Sender) Run(ctx context.Context) {
 			defer wg.Done()
 			for d := range jobs {
 				d.MessageID = MessageID(d.ID, d.ListAddr)
-				err, permanent := s.send(d, issues[d.IssueID])
+				kind, err := s.send(d, issues[d.IssueID])
 				if err != nil {
-					log.Printf("lists: letter %d of %s to %s: %v (permanent=%v)", d.ID, d.ListAddr, logmask.Addr(d.Email), err, permanent)
+					log.Printf("lists: letter %d of %s to %s: %v (%q)", d.ID, d.ListAddr, logmask.Addr(d.Email), err, kind)
 				}
-				if ferr := s.Store.FinishListDelivery(d, err, permanent); ferr != nil {
+				if ferr := s.Store.FinishListDelivery(d, err, kind); ferr != nil {
 					log.Printf("lists: record letter %d: %v", d.ID, ferr)
 				}
 			}
@@ -114,20 +115,31 @@ func (s *Sender) Run(ctx context.Context) {
 	log.Printf("lists: %d letter(s) processed", len(ds))
 }
 
-func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (error, bool) {
+// failKind sorts a final delivery error: the address is gone, or the
+// receiving server refused the letter (spam, policy) — the address exists.
+func failKind(err error) string {
+	switch smtpclient.FailureReason(err) {
+	case outbox.ReasonMailboxUnavailable, outbox.ReasonDomainNotFound, outbox.ReasonNoMailDomain:
+		return db.ListFailGone
+	}
+	return db.ListFailRefused
+}
+
+func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (string, error) {
 	l := Letter{ListAddr: d.ListAddr, ListTitle: d.ListTitle, To: d.Email, Token: d.Token,
 		BaseURL: s.BaseURL, BotName: s.BotName, Now: time.Now(), MessageID: d.MessageID}
-	envFrom := BounceAddress(d.ID, d.ListAddr)
+	envFrom := BounceAddress(d.ID, d.ListAddr, d.Token)
 	var msg []byte
 	if d.IssueID == 0 {
 		msg = Confirmation(l)
 	} else {
 		if issueRaw == nil {
-			return errors.New("issue not loaded"), false
+			return db.ListFailTemporary, errors.New("issue not loaded")
 		}
 		var err error
 		if msg, err = Issue(l, issueRaw); err != nil {
-			return err, true
+			// The owner's letter, not the subscriber's address.
+			return db.ListFailBroken, err
 		}
 	}
 	msg = s.Signer.Sign(d.ListAddr, msg)
@@ -145,13 +157,16 @@ func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (error, bool) {
 			_, env.FromDomain, _ = strings.Cut(d.ListAddr, "@")
 			res, errs := s.Local.Deliver(env, msg, parsed, []*localdelivery.Recipient{rcpt})
 			if len(res) == 1 && res[0] == localdelivery.Failed {
-				return fmt.Errorf("local delivery: %v", errs[0]), false
+				return db.ListFailTemporary, fmt.Errorf("local delivery: %v", errs[0])
 			}
-			return nil, false
+			return "", nil
 		case errors.As(err, &reject):
-			return reject, true
+			if reject.Code < 500 {
+				return db.ListFailTemporary, reject
+			}
+			return failKind(reject), reject
 		case !errors.Is(err, localdelivery.ErrNotLocal):
-			return err, false
+			return db.ListFailTemporary, err
 		}
 	}
 
@@ -166,5 +181,11 @@ func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (error, bool) {
 		send = smtpclient.SendDirectEachVia
 	}
 	err := send(envFrom, []string{d.Email}, msg, helo, ip)[d.Email]
-	return err, smtpclient.IsPermanent(err)
+	switch {
+	case err == nil:
+		return "", nil
+	case !smtpclient.IsPermanent(err):
+		return db.ListFailTemporary, err
+	}
+	return failKind(err), err
 }

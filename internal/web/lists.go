@@ -105,8 +105,10 @@ func (s *Server) handleBotSubscribe(w http.ResponseWriter, r *http.Request) {
 		botError(w, http.StatusConflict, "already")
 	case errors.Is(err, db.ErrConfirmPending):
 		botError(w, http.StatusConflict, "pending")
-	case errors.Is(err, db.ErrTooManyConfirms):
+	case errors.Is(err, db.ErrTooManyConfirms), errors.Is(err, db.ErrTooManyPending):
 		botError(w, http.StatusTooManyRequests, "too_many")
+	case errors.Is(err, db.ErrRecentlyLeft):
+		botError(w, http.StatusConflict, "left")
 	default:
 		log.Printf("bot api: subscribe: %v", err)
 		botError(w, http.StatusInternalServerError, "internal")
@@ -205,7 +207,7 @@ func (s *Server) HandleMyListsPage(w http.ResponseWriter, r *http.Request) {
 	data.Billed = s.billed(user.ID)
 	data.Balance, _ = s.database.Balance(user.ID)
 	data.Tiers = s.listTiers(data.Billed)
-	if sd, err := s.database.GetDomainByName(s.bot.domain); err == nil && sd != nil {
+	if sd, err := s.database.GetDomainByName(s.bot.domain); err == nil && sd != nil && data.Billed {
 		data.Domains = append(data.Domains, sd)
 	}
 	if own, err := s.database.GetDomainsByUserID(user.ID); err == nil {
@@ -265,6 +267,13 @@ func (s *Server) HandleMyAddList(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "Сначала подтвердите домен")
 		return
 	}
+	billed := s.billed(user.ID)
+	if service && !billed {
+		// Free lists are for the server's own users on their own domains;
+		// the service domain is only sold (review 2026-11-28).
+		respondError(w, http.StatusForbidden, "Рассылки на "+d.Domain+" — для пользователей сервиса из бота")
+		return
+	}
 	local := strings.ToLower(strings.TrimSpace(r.FormValue("local_part")))
 	if service {
 		local = signup.NormalizeLogin(local)
@@ -282,11 +291,10 @@ func (s *Server) HandleMyAddList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
-	if title == "" || utf8.RuneCountInString(title) > 100 || strings.ContainsAny(title, "\r\n") {
-		respondError(w, http.StatusBadRequest, "Название рассылки: от 1 до 100 символов")
+	if title == "" || utf8.RuneCountInString(title) > 100 || strings.ContainsAny(title, "\r\n\t<>\"\\") {
+		respondError(w, http.StatusBadRequest, "Название рассылки: от 1 до 100 символов, без кавычек и угловых скобок")
 		return
 	}
-	billed := s.billed(user.ID)
 	tier, _ := strconv.Atoi(r.FormValue("tier"))
 	price := -1
 	for _, t := range s.listTiers(billed) {

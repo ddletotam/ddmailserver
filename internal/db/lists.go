@@ -36,6 +36,16 @@ const (
 	// ListConfirmsPerDay: confirmation letters one Telegram user may cause in
 	// 24 hours — subscribing other people's addresses is how this is abused.
 	ListConfirmsPerDay = 10
+	// ListConfirmsPerAddress: confirmation letters one address may get in 24
+	// hours from all lists of the server.
+	ListConfirmsPerAddress = 3
+	// ListPendingTTL: an unconfirmed subscription is dropped after this.
+	ListPendingTTL = 2 * dayMS
+	// ListRejoinPause: an address that left (unsubscribed, complained,
+	// bounced) is not sent a new confirmation for this long.
+	ListRejoinPause = 7 * dayMS
+	// ListMaxLetterBytes: the largest letter the owner may send to a list.
+	ListMaxLetterBytes = 2 << 20
 	// listMaxAttempts: a letter that fails temporarily this many times is
 	// given up.
 	listMaxAttempts = 8
@@ -54,6 +64,9 @@ var (
 	ErrTooManyConfirms   = errors.New("too many subscriptions today")
 	ErrSubscriberUnknown = errors.New("subscriber not found")
 	ErrListTierTooSmall  = errors.New("list has more subscribers than the tier")
+	ErrRecentlyLeft      = errors.New("address left the list recently")
+	ErrTooManyPending    = errors.New("too many addresses waiting for confirmation")
+	ErrListTooBig        = errors.New("letter too big for a list")
 )
 
 // MailingList is one list with its subscriber counts.
@@ -224,6 +237,12 @@ func (db *DB) ListSubscribers(listID int64) ([]ListSubscriber, error) {
 // Subscribe puts email on the list of code for Telegram user tg. confirmed —
 // the address is known to be theirs (their own address of the service): it is
 // active at once; otherwise it waits for the confirmation letter queued here.
+//
+// Confirmation letters go to addresses nobody vouched for yet, so they are
+// rationed: per Telegram user, per address across the server, per list; an
+// address waiting for confirmation or that left recently gets none; waiting
+// addresses expire after ListPendingTTL and may take at most a fifth of the
+// list (review 2026-11-28).
 func (db *DB) Subscribe(code string, tg int64, email string, confirmed bool) (*ListSubscriber, *MailingList, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	tx, err := db.Begin()
@@ -231,25 +250,42 @@ func (db *DB) Subscribe(code string, tg int64, email string, confirmed bool) (*L
 		return nil, nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	now := timeutil.Now()
+	var listID int64
+	if err := tx.QueryRow(`SELECT id FROM mailing_lists WHERE code = $1 FOR UPDATE`, code).Scan(&listID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrListNotFound
+		}
+		return nil, nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM list_subscribers WHERE list_id = $1 AND status = 'pending' AND changed_at < $2`,
+		listID, now-ListPendingTTL); err != nil {
+		return nil, nil, fmt.Errorf("expire waiting subscribers: %w", err)
+	}
 	l, err := scanList(tx.QueryRow(`SELECT `+listCols+` FROM mailing_lists l JOIN domains d ON d.id = l.domain_id
-		WHERE l.code = $1 FOR UPDATE OF l`, code))
+		WHERE l.id = $1`, listID))
 	if err != nil {
 		return nil, nil, err
 	}
 	if !l.Enabled {
 		return nil, l, ErrListOff
 	}
-	now := timeutil.Now()
 	var s ListSubscriber
-	err = tx.QueryRow(`SELECT id, list_id, email, tg_user_id, status, token, created_at, confirmed_at
+	var changed int64
+	err = tx.QueryRow(`SELECT id, list_id, email, tg_user_id, status, token, created_at, confirmed_at, changed_at
 		FROM list_subscribers WHERE list_id = $1 AND email = $2`, l.ID, email).
-		Scan(&s.ID, &s.ListID, &s.Email, &s.TgUserID, &s.Status, &s.Token, &s.CreatedAt, &s.ConfirmedAt)
+		Scan(&s.ID, &s.ListID, &s.Email, &s.TgUserID, &s.Status, &s.Token, &s.CreatedAt, &s.ConfirmedAt, &changed)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, l, fmt.Errorf("subscriber lookup: %w", err)
 	}
-	if exists && s.Status == "active" {
+	switch {
+	case exists && s.Status == "active":
 		return &s, l, ErrAlreadySubscribed
+	case exists && s.Status == "pending" && !confirmed:
+		return &s, l, ErrConfirmPending
+	case exists && s.Status != "pending" && !confirmed && now-changed < ListRejoinPause:
+		return &s, l, ErrRecentlyLeft
 	}
 	if !exists || s.Status != "pending" {
 		if l.Active+l.Pending >= l.Tier {
@@ -257,22 +293,18 @@ func (db *DB) Subscribe(code string, tg int64, email string, confirmed bool) (*L
 		}
 	}
 	if !confirmed {
-		if exists && s.Status == "pending" && s.TgUserID == tg {
-			var recent bool
-			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM list_deliveries WHERE subscriber_id = $1
-				AND issue_id IS NULL AND created_at > $2)`, s.ID, now-dayMS).Scan(&recent); err != nil {
-				return nil, l, err
-			}
-			if recent {
-				return &s, l, ErrConfirmPending
-			}
+		if l.Pending >= maxPending(l.Tier) {
+			return nil, l, ErrTooManyPending
 		}
-		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries ld JOIN list_subscribers s ON s.id = ld.subscriber_id
-			WHERE s.tg_user_id = $1 AND ld.issue_id IS NULL AND ld.created_at > $2`, tg, now-dayMS).Scan(&n); err != nil {
+		var byTg, byEmail, byList int
+		if err := tx.QueryRow(`SELECT
+			(SELECT COUNT(*) FROM list_confirm_log WHERE tg_user_id = $1 AND created_at > $4),
+			(SELECT COUNT(*) FROM list_confirm_log WHERE email = $2 AND created_at > $4),
+			(SELECT COUNT(*) FROM list_confirm_log WHERE list_id = $3 AND created_at > $4)`,
+			tg, email, l.ID, now-dayMS).Scan(&byTg, &byEmail, &byList); err != nil {
 			return nil, l, err
 		}
-		if n >= ListConfirmsPerDay {
+		if byTg >= ListConfirmsPerDay || byEmail >= ListConfirmsPerAddress || byList >= maxPending(l.Tier) {
 			return nil, l, ErrTooManyConfirms
 		}
 	}
@@ -281,16 +313,19 @@ func (db *DB) Subscribe(code string, tg int64, email string, confirmed bool) (*L
 	if confirmed {
 		status, confirmedAt = "active", now
 	}
+	// A fresh token every time: the confirm link of a new request must not
+	// be the unsubscribe link someone already holds.
+	tok, err := randomToken(24)
+	if err != nil {
+		return nil, l, err
+	}
 	if exists {
-		if _, err := tx.Exec(`UPDATE list_subscribers SET tg_user_id = $2, status = $3, confirmed_at = $4, changed_at = $5
-			WHERE id = $1`, s.ID, tg, status, confirmedAt, now); err != nil {
+		if _, err := tx.Exec(`UPDATE list_subscribers SET tg_user_id = $2, status = $3, confirmed_at = $4, changed_at = $5, token = $6
+			WHERE id = $1`, s.ID, tg, status, confirmedAt, now, tok); err != nil {
 			return nil, l, err
 		}
+		s.Token = tok
 	} else {
-		tok, err := randomToken(24)
-		if err != nil {
-			return nil, l, err
-		}
 		s = ListSubscriber{ListID: l.ID, Email: email, Token: tok, CreatedAt: now}
 		if err := tx.QueryRow(`INSERT INTO list_subscribers (list_id, email, tg_user_id, status, token, created_at, confirmed_at, changed_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $6) RETURNING id`, l.ID, email, tg, status, tok, now, confirmedAt).Scan(&s.ID); err != nil {
@@ -303,8 +338,21 @@ func (db *DB) Subscribe(code string, tg int64, email string, confirmed bool) (*L
 			l.ID, s.ID, now); err != nil {
 			return nil, l, fmt.Errorf("queue confirmation: %w", err)
 		}
+		if _, err := tx.Exec(`INSERT INTO list_confirm_log (tg_user_id, email, list_id, created_at) VALUES ($1, $2, $3, $4)`,
+			tg, email, l.ID, now); err != nil {
+			return nil, l, err
+		}
 	}
 	return &s, l, tx.Commit()
+}
+
+// maxPending: addresses that may wait for confirmation at once, and
+// confirmation letters a list may cause a day.
+func maxPending(tier int) int {
+	if n := tier / 5; n > 5 {
+		return n
+	}
+	return 5
 }
 
 // SubscriberByToken returns the subscriber of a confirm/unsubscribe link with
@@ -457,6 +505,9 @@ func (db *DB) PostToList(addr string, senderUserID, outboxID int64, subject stri
 	if !l.Enabled || l.StoppedUntil > now {
 		return l, ErrListOff
 	}
+	if len(raw) > ListMaxLetterBytes {
+		return l, ErrListTooBig
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return l, err
@@ -551,12 +602,22 @@ func (db *DB) ListIssueRaw(issueID int64) ([]byte, error) {
 	return raw, nil
 }
 
-// FinishListDelivery records how a letter went: sent (sendErr nil), failed
-// for good (permanent — the address does not exist: the subscriber is
-// dropped, and a list collecting ListBounceStop of those in a day is stopped
-// for a day), or failed for now — tried again later. d.MessageID, set by the
-// sender, is kept to match later reports (DSN, complaints) to the letter.
-func (db *DB) FinishListDelivery(d ListDelivery, sendErr error, permanent bool) error {
+// Fail kinds of a list letter (list_deliveries.fail_kind).
+const (
+	ListFailTemporary = ""        // try again later
+	ListFailGone      = "gone"    // the address does not exist: the subscriber is dropped
+	ListFailRefused   = "refused" // the receiving server refused it (spam, policy)
+	ListFailBroken    = "broken"  // the letter could not be put together
+)
+
+// FinishListDelivery records how a letter went: sent (sendErr nil) or failed
+// as kind. A temporary failure is tried again later, ListFailTemporary after
+// the last attempt counts as failed. ListBounceStop gone addresses or
+// refusals of the owner's letters in a day stop the list for a day.
+// Confirmation letters are not counted: anyone may ask for one to any
+// address. d.MessageID, set by the sender, is kept to match later reports
+// (DSN, complaints) to the letter.
+func (db *DB) FinishListDelivery(d ListDelivery, sendErr error, kind string) error {
 	now := timeutil.Now()
 	if sendErr == nil {
 		_, err := db.Exec(`UPDATE list_deliveries SET status = 'sent', done_at = $2, last_error = '', message_id = $3
@@ -567,7 +628,7 @@ func (db *DB) FinishListDelivery(d ListDelivery, sendErr error, permanent bool) 
 	if len(msg) > 500 {
 		msg = msg[:500]
 	}
-	if !permanent && d.Attempts < listMaxAttempts {
+	if kind == ListFailTemporary && d.Attempts < listMaxAttempts {
 		backoff := int64(d.Attempts) * int64(d.Attempts) * 5 * 60 * 1000 // 5, 20, 45 min ...
 		_, err := db.Exec(`UPDATE list_deliveries SET next_at = $2, last_error = $3 WHERE id = $1`, d.ID, now+backoff, msg)
 		return err
@@ -577,20 +638,27 @@ func (db *DB) FinishListDelivery(d ListDelivery, sendErr error, permanent bool) 
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	if _, err := tx.Exec(`UPDATE list_deliveries SET status = 'failed', permanent = $2, done_at = $3, last_error = $4
-		WHERE id = $1`, d.ID, permanent, now, msg); err != nil {
+	if _, err := tx.Exec(`UPDATE list_deliveries SET status = 'failed', permanent = $2, fail_kind = $3, done_at = $4, last_error = $5
+		WHERE id = $1`, d.ID, kind == ListFailGone, kind, now, msg); err != nil {
 		return err
 	}
-	if permanent {
+	switch kind {
+	case ListFailGone:
 		if err := dropBouncedSubscriber(tx, d.ID, d.ListID, d.ListUserID, d.ListAddr, now); err != nil {
 			return err
+		}
+	case ListFailRefused:
+		if d.IssueID != 0 {
+			if err := checkRefusals(tx, d.ListID, d.ListUserID, d.ListAddr, now); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
 }
 
 // dropBouncedSubscriber takes the address of a failed delivery off its list
-// and stops a list that collected ListBounceStop such addresses in a day.
+// and stops a list whose letters found ListBounceStop such addresses in a day.
 func dropBouncedSubscriber(tx querier, deliveryID, listID, ownerID int64, listAddr string, now int64) error {
 	if _, err := tx.Exec(`UPDATE list_subscribers SET status = 'bounced', changed_at = $2
 		WHERE id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1) AND status <> 'unsubscribed'`, deliveryID, now); err != nil {
@@ -601,8 +669,8 @@ func dropBouncedSubscriber(tx querier, deliveryID, listID, ownerID int64, listAd
 		return err
 	}
 	var bounced int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries WHERE list_id = $1 AND permanent AND done_at > $2`,
-		listID, now-dayMS).Scan(&bounced); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries WHERE list_id = $1 AND fail_kind = 'gone'
+		AND issue_id IS NOT NULL AND done_at > $2`, listID, now-dayMS).Scan(&bounced); err != nil {
 		return err
 	}
 	if bounced < ListBounceStop {
@@ -611,6 +679,22 @@ func dropBouncedSubscriber(tx querier, deliveryID, listID, ownerID int64, listAd
 	return stopList(tx, listID, ownerID, now+dayMS, now, "list_stopped", fmt.Sprintf(
 		"Рассылка %s остановлена на сутки: за последние 24 часа %d адресов подписчиков оказались несуществующими. "+
 			"Неотправленные письма уйдут после остановки; такие адреса из рассылки уже убраны.", listAddr, bounced))
+}
+
+// checkRefusals stops a list whose letters receiving servers refused
+// ListBounceStop times in a day — they took them for spam.
+func checkRefusals(tx querier, listID, ownerID int64, listAddr string, now int64) error {
+	var refused int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries WHERE list_id = $1 AND fail_kind = 'refused'
+		AND issue_id IS NOT NULL AND done_at > $2`, listID, now-dayMS).Scan(&refused); err != nil {
+		return err
+	}
+	if refused < ListBounceStop {
+		return nil
+	}
+	return stopList(tx, listID, ownerID, now+dayMS, now, "list_refused", fmt.Sprintf(
+		"Рассылка %s остановлена на сутки: за последние 24 часа почтовые серверы получателей отказались принять %d её писем "+
+			"(обычно — приняли за спам). Проверьте содержание писем; неотправленные уйдут после остановки.", listAddr, refused))
 }
 
 // stopList stops a list until the given time (unless it is stopped longer)
@@ -642,15 +726,16 @@ type ListReportTarget struct {
 	Email      string
 	MessageID  string
 	Status     string
+	Token      string // the subscriber's link token: keys the VERP tag
 }
 
 // ListDeliveryForReport returns the delivery id refers to; ErrListNotFound — none.
 func (db *DB) ListDeliveryForReport(id int64) (*ListReportTarget, error) {
 	var t ListReportTarget
-	err := db.QueryRow(`SELECT ld.id, ld.list_id, l.user_id, l.local_part || '@' || d.domain, s.email, ld.message_id, ld.status
+	err := db.QueryRow(`SELECT ld.id, ld.list_id, l.user_id, l.local_part || '@' || d.domain, s.email, ld.message_id, ld.status, s.token
 		FROM list_deliveries ld JOIN list_subscribers s ON s.id = ld.subscriber_id
 		JOIN mailing_lists l ON l.id = ld.list_id JOIN domains d ON d.id = l.domain_id
-		WHERE ld.id = $1`, id).Scan(&t.DeliveryID, &t.ListID, &t.OwnerID, &t.ListAddr, &t.Email, &t.MessageID, &t.Status)
+		WHERE ld.id = $1`, id).Scan(&t.DeliveryID, &t.ListID, &t.OwnerID, &t.ListAddr, &t.Email, &t.MessageID, &t.Status, &t.Token)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrListNotFound
 	}
@@ -666,7 +751,7 @@ func (db *DB) ListLateBounce(t *ListReportTarget) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	res, err := tx.Exec(`UPDATE list_deliveries SET status = 'failed', permanent = true, done_at = $2,
+	res, err := tx.Exec(`UPDATE list_deliveries SET status = 'failed', permanent = true, fail_kind = 'gone', done_at = $2,
 		last_error = 'bounce received later' WHERE id = $1 AND status = 'sent'`, t.DeliveryID, now)
 	if err != nil {
 		return err
@@ -681,16 +766,22 @@ func (db *DB) ListLateBounce(t *ListReportTarget) error {
 }
 
 // ListComplaint records a recipient's complaint about a letter: the address
-// is unsubscribed at once, and ListComplaintStop complaints in a day stop the
-// list for ListComplaintPause.
-func (db *DB) ListComplaint(t *ListReportTarget) error {
+// is unsubscribed at once. Complaints from a mail service's feedback loop
+// (fromFBL) count toward the stop: ListComplaintStop of them in a day stop
+// the list for ListComplaintPause. A report anyone could have sent only
+// unsubscribes — its Message-ID is known only to that recipient.
+func (db *DB) ListComplaint(t *ListReportTarget, fromFBL bool) error {
 	now := timeutil.Now()
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	res, err := tx.Exec(`UPDATE list_deliveries SET complained_at = $2 WHERE id = $1 AND complained_at = 0`, t.DeliveryID, now)
+	at := now
+	if !fromFBL {
+		at = 1 // recorded, but outside any counting window
+	}
+	res, err := tx.Exec(`UPDATE list_deliveries SET complained_at = $2 WHERE id = $1 AND complained_at = 0`, t.DeliveryID, at)
 	if err != nil {
 		return err
 	}
@@ -710,7 +801,7 @@ func (db *DB) ListComplaint(t *ListReportTarget) error {
 		t.ListID, now-dayMS).Scan(&complaints); err != nil {
 		return err
 	}
-	if complaints >= ListComplaintStop {
+	if fromFBL && complaints >= ListComplaintStop {
 		if err := stopList(tx, t.ListID, t.OwnerID, now+ListComplaintPause, now, "list_complaints", fmt.Sprintf(
 			"Рассылка %s остановлена на 7 дней: за сутки %d получателей пометили её письма как спам. "+
 				"Пожаловавшиеся адреса из рассылки убраны. Если остановка ошибочна — напишите в поддержку.", t.ListAddr, complaints)); err != nil {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ddletotam/ddmailserver/internal/db"
+	"github.com/ddletotam/ddmailserver/internal/lists"
 	"github.com/ddletotam/ddmailserver/internal/models"
 	"github.com/emersion/go-smtp"
 )
@@ -20,11 +21,11 @@ func (listDir) ListDeliveryForReport(id int64) (*db.ListReportTarget, error) {
 	if id != 9 {
 		return nil, db.ErrListNotFound
 	}
-	return &db.ListReportTarget{DeliveryID: 9, ListAddr: "news@example.com", Email: "gone@example.org",
+	return &db.ListReportTarget{DeliveryID: 9, ListAddr: "news@example.com", Email: "gone@example.org", Token: "tok",
 		MessageID: "<list.9.aaaaaaaaaaaaaaaaaaaaaaaa@example.com>"}, nil
 }
-func (d *listDir) ListLateBounce(*db.ListReportTarget) error { d.bounced++; return nil }
-func (d *listDir) ListComplaint(*db.ListReportTarget) error  { d.complained++; return nil }
+func (d *listDir) ListLateBounce(*db.ListReportTarget) error      { d.bounced++; return nil }
+func (d *listDir) ListComplaint(*db.ListReportTarget, bool) error { d.complained++; return nil }
 
 func TestListBounceToVERPConsumed(t *testing.T) {
 	dir := &listDir{}
@@ -32,13 +33,16 @@ func TestListBounceToVERPConsumed(t *testing.T) {
 	if err := s.Mail("", &smtp.MailOptions{}); err != nil { // "<>" — a bounce
 		t.Fatal(err)
 	}
-	if err := s.Rcpt("news+b9@example.com", &smtp.RcptOptions{}); err != nil {
+	if err := s.Rcpt(lists.BounceAddress(9, "news@example.com", "tok"), &smtp.RcptOptions{}); err != nil {
 		t.Fatalf("VERP address refused: %v", err)
 	}
-	if err := s.Rcpt("news+b10@example.com", &smtp.RcptOptions{}); err == nil {
+	if err := s.Rcpt("news+b9-"+lists.BounceTag(9, "guess")+"@example.com", &smtp.RcptOptions{}); err == nil {
+		t.Fatal("forged tag accepted")
+	}
+	if err := s.Rcpt(lists.BounceAddress(10, "news@example.com", "tok"), &smtp.RcptOptions{}); err == nil {
 		t.Fatal("unknown delivery accepted")
 	}
-	if err := s.Rcpt("other+b9@example.com", &smtp.RcptOptions{}); err == nil {
+	if err := s.Rcpt(lists.BounceAddress(9, "other@example.com", "tok"), &smtp.RcptOptions{}); err == nil {
 		t.Fatal("delivery of another list accepted")
 	}
 	dsn := "From: MAILER-DAEMON@mx.example.org\r\nTo: news+b9@example.com\r\nMIME-Version: 1.0\r\n" +

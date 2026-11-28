@@ -205,6 +205,14 @@ const (
 // Returns how many were renewed and suspended.
 func (db *DB) RenewSubscriptions() (renewed, suspended int, err error) {
 	now := timeutil.Now()
+	// A mailbox or list deleted by any path (with its domain, by an
+	// administrator) ends its subscription: nothing to pay for any more.
+	if _, err := db.Exec(`UPDATE subscriptions s SET status = 'ended', updated_at = $1
+		WHERE s.status IN ('active', 'cancelled', 'suspended') AND (
+			(s.feature = 'mailbox' AND NOT EXISTS (SELECT 1 FROM mailboxes m WHERE m.id = s.ref_id)) OR
+			(s.feature = 'mailing_list' AND NOT EXISTS (SELECT 1 FROM mailing_lists l WHERE l.id = s.ref_id)))`, now); err != nil {
+		return 0, 0, fmt.Errorf("end subscriptions of deleted items: %w", err)
+	}
 	// Cancelled ones whose paid month is over end here; a mailbox stops.
 	ended, err := db.Query(`UPDATE subscriptions SET status = 'ended', updated_at = $1
 		WHERE status = 'cancelled' AND paid_until <= $1 RETURNING id`, now)

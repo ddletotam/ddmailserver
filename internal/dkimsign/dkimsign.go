@@ -140,6 +140,10 @@ func signedHeaders() []string {
 	return []string{
 		"From", "To", "Cc", "Subject", "Date", "Message-Id",
 		"In-Reply-To", "References", "MIME-Version", "Content-Type",
+		"Content-Transfer-Encoding", "Reply-To",
+		// Mailing lists: RFC 8058 wants both signed, or one-click
+		// unsubscribe is not offered.
+		"List-Id", "List-Unsubscribe", "List-Unsubscribe-Post",
 	}
 }
 

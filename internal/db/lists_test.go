@@ -44,7 +44,7 @@ func TestListSubscribeConfirmUnsubscribe(t *testing.T) {
 	if err != nil || len(ds) != 1 || ds[0].IssueID != 0 || ds[0].Email != "a@example.org" {
 		t.Fatalf("confirmation letter: %v %+v", err, ds)
 	}
-	if err := d.FinishListDelivery(ds[0], nil, false); err != nil {
+	if err := d.FinishListDelivery(ds[0], nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ConfirmSubscriber(s.Token); err != nil {
@@ -107,7 +107,7 @@ func TestListPostOwnerOnlyAndBounceStop(t *testing.T) {
 		t.Fatalf("claimed twice: %d", len(again))
 	}
 	for i := 0; i < ListBounceStop; i++ {
-		if err := d.FinishListDelivery(ds[i], errors.New("550 no such user"), true); err != nil {
+		if err := d.FinishListDelivery(ds[i], errors.New("550 no such user"), ListFailGone); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,7 +166,7 @@ func TestListLateBounceComplaintAndTier(t *testing.T) {
 	ds, _ := d.ClaimListDeliveries(100)
 	for i := range ds {
 		ds[i].MessageID = fmt.Sprintf("<list.%d.%024d@x>", ds[i].ID, i)
-		if err := d.FinishListDelivery(ds[i], nil, false); err != nil {
+		if err := d.FinishListDelivery(ds[i], nil, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,7 +186,7 @@ func TestListLateBounceComplaintAndTier(t *testing.T) {
 	// Complaints: each unsubscribes; ListComplaintStop of them stop the list.
 	for i := 1; i <= ListComplaintStop; i++ {
 		tgt, _ := d.ListDeliveryForReport(ds[i].ID)
-		if err := d.ListComplaint(tgt); err != nil {
+		if err := d.ListComplaint(tgt, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -220,4 +220,59 @@ func TestListLateBounceComplaintAndTier(t *testing.T) {
 	if err := d.ChangeListTier(uid, l.ID, 0, -1); !errors.Is(err, ErrListTierTooSmall) {
 		t.Fatalf("below subscribers: %v", err)
 	}
+}
+
+func TestListConfirmationRationing(t *testing.T) {
+	d, uid, l := listEnv(t)
+	if _, err := d.Exec(`UPDATE mailing_lists SET tier = 100 WHERE id = $1`, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(555000000 + time.Now().UnixNano()%1000000)
+	// The same address: another Telegram user gets no second letter.
+	if _, _, err := d.Subscribe(l.Code, base, "x@example.org", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Subscribe(l.Code, base+1, "x@example.org", false); !errors.Is(err, ErrConfirmPending) {
+		t.Fatalf("second request by someone else: %v", err)
+	}
+	// Waiting addresses take at most a fifth of the list (100 → 20).
+	n := 1
+	var err error
+	for ; n < 40; n++ {
+		if _, _, err = d.Subscribe(l.Code, base+int64(n)+10, fmt.Sprintf("w%d@example.org", n), false); err != nil {
+			break
+		}
+	}
+	if !errors.Is(err, ErrTooManyPending) || n != 20 {
+		t.Fatalf("waiting addresses: stopped at %d with %v", n, err)
+	}
+	// Left recently: no new confirmation.
+	s, _, _ := d.SubscriberByToken(mustToken(t, d, l.ID, "x@example.org"))
+	if err := d.UnsubscribeToken(s.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Subscribe(l.Code, base, "x@example.org", false); !errors.Is(err, ErrRecentlyLeft) {
+		t.Fatalf("rejoin at once: %v", err)
+	}
+	// Deleting the list does not reset the per-Telegram count.
+	_ = uid
+	var logged int
+	_ = d.QueryRow(`SELECT COUNT(*) FROM list_confirm_log WHERE list_id = $1`, l.ID).Scan(&logged)
+	if err := d.DeleteMailingList(l.UserID, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	var after int
+	_ = d.QueryRow(`SELECT COUNT(*) FROM list_confirm_log WHERE list_id = $1`, l.ID).Scan(&after)
+	if logged == 0 || after != logged {
+		t.Fatalf("confirm log %d → %d after deleting the list", logged, after)
+	}
+}
+
+func mustToken(t *testing.T, d *DB, listID int64, email string) string {
+	t.Helper()
+	var tok string
+	if err := d.QueryRow(`SELECT token FROM list_subscribers WHERE list_id = $1 AND email = $2`, listID, email).Scan(&tok); err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }

@@ -258,6 +258,14 @@ func (s *Server) HandleMyDeleteDomain(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "Сначала удалите ящики на этом домене")
 		return
 	}
+	if lists, _ := s.database.MailingListsOf(user.ID); len(lists) > 0 {
+		for _, l := range lists {
+			if l.DomainID == d.ID {
+				respondError(w, http.StatusConflict, "Сначала удалите рассылки на этом домене")
+				return
+			}
+		}
+	}
 	if err := s.database.DeleteDomain(d.ID, user.ID); err != nil {
 		log.Printf("my domains: delete %s: %v", d.Domain, err)
 		respondError(w, http.StatusInternalServerError, "Не получилось удалить домен")

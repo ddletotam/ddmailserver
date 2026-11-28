@@ -17,24 +17,24 @@ import (
 // (DSN, RFC 3464) to the VERP address, and a complaint (ARF, RFC 5965) that a
 // mail service's feedback loop sends when a recipient presses «это спам».
 
-var bounceLocalRe = regexp.MustCompile(`^(.+)\+b(\d+)$`)
+var bounceLocalRe = regexp.MustCompile(`^(.+)\+b(\d+)-([0-9a-f]{12})$`)
 
-// ParseBounceAddress splits a VERP address into the list address and the
-// delivery id.
-func ParseBounceAddress(addr string) (listAddr string, deliveryID int64, ok bool) {
+// ParseBounceAddress splits a VERP address into the list address, the
+// delivery id and its tag (check it with BounceTag).
+func ParseBounceAddress(addr string) (listAddr string, deliveryID int64, tag string, ok bool) {
 	local, domain, found := strings.Cut(strings.ToLower(strings.TrimSpace(addr)), "@")
 	if !found {
-		return "", 0, false
+		return "", 0, "", false
 	}
 	m := bounceLocalRe.FindStringSubmatch(local)
 	if m == nil {
-		return "", 0, false
+		return "", 0, "", false
 	}
 	id, err := strconv.ParseInt(m[2], 10, 64)
 	if err != nil {
-		return "", 0, false
+		return "", 0, "", false
 	}
-	return m[1] + "@" + domain, id, true
+	return m[1] + "@" + domain, id, m[3], true
 }
 
 // report returns the parts of a multipart/report of reportType.

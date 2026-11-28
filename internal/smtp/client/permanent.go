@@ -140,3 +140,6 @@ func reasonForStatus(code int, status string, atRcpt bool) string {
 		return outbox.ReasonRejected
 	}
 }
+
+// FailureReason is the outbox.Reason* code of a delivery error.
+func FailureReason(err error) string { return reasonFor(err) }

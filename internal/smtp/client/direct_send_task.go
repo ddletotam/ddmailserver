@@ -99,6 +99,8 @@ func (t *DirectSendTask) postToLists(msg *models.OutboxMessage, raw []byte, reci
 			why = "Писать в рассылку может только её владелец"
 		case errors.Is(err, db.ErrListOff):
 			why = "Рассылка выключена или остановлена: проверьте оплату и сообщения бота"
+		case errors.Is(err, db.ErrListTooBig):
+			why = fmt.Sprintf("Письмо в рассылку — не больше %d МБ", db.ListMaxLetterBytes>>20)
 		case errors.Is(err, db.ErrListPostLimit):
 			why = fmt.Sprintf("В рассылку можно отправить не больше %d писем в сутки", db.ListPostsPerDay)
 		default:

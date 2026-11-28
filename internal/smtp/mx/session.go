@@ -3,6 +3,7 @@ package mx
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -43,7 +44,28 @@ type Session struct {
 type listReporter interface {
 	ListDeliveryForReport(id int64) (*db.ListReportTarget, error)
 	ListLateBounce(t *db.ListReportTarget) error
-	ListComplaint(t *db.ListReportTarget) error
+	ListComplaint(t *db.ListReportTarget, fromFBL bool) error
+}
+
+// fblDomains send feedback-loop complaints (ARF) of mail services. Their
+// reports, with SPF passing for the envelope sender, are trusted to stop a
+// list; anyone else's only unsubscribe the recipient.
+var fblDomains = []string{"mail.ru", "corp.mail.ru", "yandex.ru", "yandex.net", "yahoo.com", "yahoo.net", "outlook.com", "hotmail.com"}
+
+func (s *Session) fromFBL() bool {
+	d := strings.ToLower(s.fromDomain)
+	known := false
+	for _, f := range fblDomains {
+		if d == f || strings.HasSuffix(d, "."+f) {
+			known = true
+			break
+		}
+	}
+	if !known || s.senderIP == "" {
+		return false
+	}
+	res, _ := parser.NewSPFChecker().CheckSPF(s.senderIP, d)
+	return res == parser.AuthResultPass
 }
 
 // listBounceTarget: email is the VERP address of a list letter
@@ -53,12 +75,13 @@ func (s *Session) listBounceTarget(email string) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	listAddr, id, ok := lists.ParseBounceAddress(email)
+	listAddr, id, tag, ok := lists.ParseBounceAddress(email)
 	if !ok {
 		return 0, false
 	}
 	t, err := lr.ListDeliveryForReport(id)
-	if err != nil || !strings.EqualFold(t.ListAddr, listAddr) {
+	if err != nil || !strings.EqualFold(t.ListAddr, listAddr) ||
+		!hmac.Equal([]byte(tag), []byte(lists.BounceTag(id, t.Token))) {
 		return 0, false
 	}
 	return id, true
@@ -103,7 +126,7 @@ func (s *Session) handleListComplaint(raw []byte) {
 	if err != nil || t.MessageID == "" || t.MessageID != mid {
 		return
 	}
-	if err := lr.ListComplaint(t); err != nil {
+	if err := lr.ListComplaint(t, s.fromFBL()); err != nil {
 		log.Printf("MX: list complaint on delivery %d: %v", id, err)
 		return
 	}

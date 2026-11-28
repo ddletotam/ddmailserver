@@ -97,6 +97,9 @@ func (b *bot) subscribeTo(ctx context.Context, chat int64, from tgUser, code, em
 	case "pending":
 		b.setAwaitingEmail(from.ID, "")
 		b.say(ctx, chat, "Письмо для подтверждения на этот адрес уже отправлено — проверьте почту, в том числе папку «Спам».", nil)
+	case "left":
+		b.setAwaitingEmail(from.ID, "")
+		b.say(ctx, chat, "Этот адрес недавно отписался от рассылки — подписать его снова можно через неделю.", nil)
 	case "too_many":
 		b.setAwaitingEmail(from.ID, "")
 		b.say(ctx, chat, "Сегодня подписок уже слишком много. Попробуйте завтра.", nil)
