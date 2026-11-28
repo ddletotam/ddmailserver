@@ -12,6 +12,11 @@ import (
 func listEnv(t *testing.T) (*DB, int64, *MailingList) {
 	t.Helper()
 	d, raw, uid := billingEnv(t)
+	// The confirmation log counts per address across the server: runs of
+	// the tests over the shared test database must not see each other's.
+	if _, err := raw.Exec(`DELETE FROM list_confirm_log`); err != nil {
+		t.Fatal(err)
+	}
 	var domID int64
 	name := fmt.Sprintf("zzlist%d.test", time.Now().UnixNano())
 	if err := raw.QueryRow(`INSERT INTO domains (domain, user_id, enabled, created_at, verified) VALUES ($1, $2, true, 0, true) RETURNING id`,
@@ -228,18 +233,19 @@ func TestListConfirmationRationing(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := int64(555000000 + time.Now().UnixNano()%1000000)
+	x := fmt.Sprintf("x%d@example.org", base) // the per-address count is server-wide
 	// The same address: another Telegram user gets no second letter.
-	if _, _, err := d.Subscribe(l.Code, base, "x@example.org", false); err != nil {
+	if _, _, err := d.Subscribe(l.Code, base, x, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.Subscribe(l.Code, base+1, "x@example.org", false); !errors.Is(err, ErrConfirmPending) {
+	if _, _, err := d.Subscribe(l.Code, base+1, x, false); !errors.Is(err, ErrConfirmPending) {
 		t.Fatalf("second request by someone else: %v", err)
 	}
 	// Waiting addresses take at most a fifth of the list (100 → 20).
 	n := 1
 	var err error
 	for ; n < 40; n++ {
-		if _, _, err = d.Subscribe(l.Code, base+int64(n)+10, fmt.Sprintf("w%d@example.org", n), false); err != nil {
+		if _, _, err = d.Subscribe(l.Code, base+int64(n)+10, fmt.Sprintf("w%d-%d@example.org", n, base), false); err != nil {
 			break
 		}
 	}
@@ -247,11 +253,11 @@ func TestListConfirmationRationing(t *testing.T) {
 		t.Fatalf("waiting addresses: stopped at %d with %v", n, err)
 	}
 	// Left recently: no new confirmation.
-	s, _, _ := d.SubscriberByToken(mustToken(t, d, l.ID, "x@example.org"))
+	s, _, _ := d.SubscriberByToken(mustToken(t, d, l.ID, x))
 	if err := d.UnsubscribeToken(s.Token); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.Subscribe(l.Code, base, "x@example.org", false); !errors.Is(err, ErrRecentlyLeft) {
+	if _, _, err := d.Subscribe(l.Code, base, x, false); !errors.Is(err, ErrRecentlyLeft) {
 		t.Fatalf("rejoin at once: %v", err)
 	}
 	// Deleting the list does not reset the per-Telegram count.
