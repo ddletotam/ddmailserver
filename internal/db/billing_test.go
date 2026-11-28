@@ -173,3 +173,55 @@ func TestUnpaidMailboxStops(t *testing.T) {
 		t.Fatal("a paid-again mailbox is still off")
 	}
 }
+
+func TestEnableInGraceRenewsNotDuplicates(t *testing.T) {
+	d, raw, uid := billingEnv(t)
+	if _, err := d.AddTopUp(uid, 100, fmt.Sprintf("g%d", uid)); err != nil {
+		t.Fatal(err)
+	}
+	sub, _, err := d.EnableFeature(uid, FeatureSendLimits, 0, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE subscriptions SET paid_until = $2 WHERE id = $1`, sub.ID, timeutil.Now()-time.Hour.Milliseconds()); err != nil {
+		t.Fatal(err)
+	}
+	again, bal, err := d.EnableFeature(uid, FeatureSendLimits, 0, 30)
+	if err != nil || again.ID != sub.ID || bal != 40 {
+		t.Fatalf("enable in grace: %v, sub %d (was %d), balance %d", err, again.ID, sub.ID, bal)
+	}
+	var n int
+	_ = raw.QueryRow(`SELECT COUNT(*) FROM subscriptions WHERE user_id = $1 AND status = 'active'`, uid).Scan(&n)
+	if n != 1 {
+		t.Fatalf("%d active subscriptions", n)
+	}
+}
+
+func TestOldSubscriptionEndingKeepsRepaidMailbox(t *testing.T) {
+	d, raw, uid := billingEnv(t)
+	var domID, mbID int64
+	if err := raw.QueryRow(`INSERT INTO domains (domain, user_id, enabled, created_at, verified) VALUES ($1, $2, true, 0, true) RETURNING id`,
+		fmt.Sprintf("zzmb%d.test", time.Now().UnixNano()), uid).Scan(&domID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = raw.Exec(`DELETE FROM domains WHERE id = $1`, domID) })
+	if err := raw.QueryRow(`INSERT INTO mailboxes (user_id, domain_id, local_part, enabled, created_at) VALUES ($1, $2, 'x', true, 0) RETURNING id`,
+		uid, domID).Scan(&mbID); err != nil {
+		t.Fatal(err)
+	}
+	now := timeutil.Now()
+	// An old cancelled subscription about to end, and a new working one.
+	if _, err := raw.Exec(`INSERT INTO subscriptions (user_id, feature, ref_id, price, paid_until, status, created_at, updated_at)
+		VALUES ($1, 'mailbox', $2, 25, $3, 'cancelled', 0, 0), ($1, 'mailbox', $2, 25, $4, 'active', 0, 0)`,
+		uid, mbID, now-1000, now+SubscriptionPeriod); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.RenewSubscriptions(); err != nil {
+		t.Fatal(err)
+	}
+	var on bool
+	_ = raw.QueryRow(`SELECT enabled FROM mailboxes WHERE id = $1`, mbID).Scan(&on)
+	if !on {
+		t.Fatal("paid mailbox switched off by the old subscription ending")
+	}
+}

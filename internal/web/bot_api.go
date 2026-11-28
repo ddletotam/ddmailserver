@@ -114,10 +114,12 @@ func (s *Server) SetBotAPI(secret, domain string, networks []string) error {
 		return errors.New("bot_api: secret is shorter than 32 characters, API stays off")
 	}
 	nets, err := parseNetworks(networks)
-	s.bot = &botAPI{secret: secret, domain: domain, nets: nets}
 	if err != nil {
-		return fmt.Errorf("bot_api: %w", err)
+		// A typo must not leave the API open to every network.
+		s.bot = nil
+		return fmt.Errorf("bot_api: %w — API stays off", err)
 	}
+	s.bot = &botAPI{secret: secret, domain: domain, nets: nets}
 	return nil
 }
 
@@ -436,8 +438,14 @@ func (s *Server) handleBotEnableFeature(w http.ResponseWriter, r *http.Request) 
 	}
 	code := mux.Vars(r)["code"]
 	price := s.bot.prices[code]
-	if price <= 0 || code == db.FeatureMailbox {
-		// Mailboxes are subscribed to one by one, when made in the cabinet.
+	inCatalog := false
+	for _, f := range botFeatureCatalog {
+		inCatalog = inCatalog || f.Code == code
+	}
+	// Only whole-account features from the catalog: mailboxes and lists are
+	// paid one by one when made in the cabinet, and a price key that is no
+	// feature (mailing_list_100) must not become a subscription.
+	if price <= 0 || !inCatalog || code == db.FeatureMailbox || code == db.FeatureMailingList {
 		botError(w, http.StatusBadRequest, "unknown_feature")
 		return
 	}

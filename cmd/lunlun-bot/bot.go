@@ -86,16 +86,19 @@ type bot struct {
 	lastAction map[int64]time.Time
 	// del: password messages waiting to be deleted (deletions.go).
 	del *deletions
+	// topups: paid top-ups waiting to be credited (topups.go).
+	topups *topups
 }
 
 func newBot(c config, tg messenger, api accounts) *bot {
 	return &bot{cfg: c, tg: tg, api: api, awaitingLogin: map[int64]bool{}, awaitingEmail: map[int64]string{}, lastAction: map[int64]time.Time{},
-		del: loadDeletions(c.stateDir + "/deletions.json")}
+		del: loadDeletions(c.stateDir + "/deletions.json"), topups: loadTopUps(c.stateDir + "/topups.json")}
 }
 
 func (b *bot) run(ctx context.Context) {
 	go b.deliverNotices(ctx)
 	go b.runDeletions(ctx)
+	go b.retryTopUps(ctx)
 	var offset int64
 	for ctx.Err() == nil {
 		ups, err := b.tg.getUpdates(ctx, offset)

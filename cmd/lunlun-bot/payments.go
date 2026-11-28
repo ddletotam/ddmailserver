@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -161,6 +162,13 @@ func (b *bot) checkOrder(ctx context.Context, q *tgPreCheckout) (bool, string) {
 // paid puts a successful top-up on the balance. If the server refuses it,
 // the Stars go back at once.
 func (b *bot) paid(ctx context.Context, chat int64, from tgUser, p *tgSuccessfulPayment) {
+	if p.Currency != "XTR" || !strings.HasPrefix(p.InvoicePayload, topUpPrefix) || p.TotalAmount <= 0 {
+		log.Printf("payment %s from %d: unexpected %s %d %q — refunding", p.TelegramPaymentChargeID, from.ID, p.Currency, p.TotalAmount, p.InvoicePayload)
+		if err := b.tg.refundStars(ctx, from.ID, p.TelegramPaymentChargeID); err != nil {
+			log.Printf("refund %s: %v", p.TelegramPaymentChargeID, err)
+		}
+		return
+	}
 	bal, err := b.api.topUp(ctx, from.ID, p.TotalAmount, p.TelegramPaymentChargeID)
 	if err != nil {
 		log.Printf("top-up %s from %d (%d stars): %v", p.TelegramPaymentChargeID, from.ID, p.TotalAmount, err)
@@ -173,9 +181,10 @@ func (b *bot) paid(ctx context.Context, chat int64, from tgUser, p *tgSuccessful
 			b.say(ctx, chat, "Пополнение не удалось зачислить, звёзды возвращены.", nil)
 			return
 		}
-		// Server unreachable: the charge is in Telegram, nothing is lost —
-		// it is credited by hand from the log.
-		b.say(ctx, chat, "Оплата получена, но зачисление задерживается. Мы зачислим вручную; если баланс не обновится в течение суток — /paysupport.", nil)
+		// Server unreachable or failing: the top-up waits in a file and is
+		// retried (topups.go); the charge id makes a repeat harmless.
+		b.topups.add(pendingTopUp{Chat: chat, Tg: from.ID, Amount: p.TotalAmount, Charge: p.TelegramPaymentChargeID})
+		b.say(ctx, chat, "Оплата получена, зачисление чуть задерживается — баланс обновится автоматически, бот напишет.", nil)
 		return
 	}
 	b.say(ctx, chat, fmt.Sprintf("Баланс пополнен: %d ⭐. Подключить возможности — /balance.", bal), nil)
@@ -207,12 +216,25 @@ func (b *bot) refund(ctx context.Context, chat int64, from tgUser, charge string
 		return
 	}
 	if err := b.tg.refundStars(ctx, from.ID, charge); err != nil {
-		log.Printf("refund %s: %v", charge, err)
-		if cerr := b.api.cancelRefund(ctx, from.ID, charge); cerr != nil {
-			log.Printf("cancel refund %s: %v — fix the balance by hand", charge, cerr)
+		var te *tgError
+		switch {
+		case errors.As(err, &te) && strings.Contains(te.Description, "CHARGE_ALREADY_REFUNDED"):
+			// Refunded before (a retry): the reservation stands.
+		case errors.As(err, &te):
+			// Telegram refused for sure: the Stars stay on the balance.
+			log.Printf("refund %s: %v", charge, err)
+			if cerr := b.api.cancelRefund(ctx, from.ID, charge); cerr != nil {
+				log.Printf("cancel refund %s: %v — fix the balance by hand", charge, cerr)
+			}
+			b.say(ctx, chat, "Telegram не принял возврат. Баланс не изменился; напишите /paysupport.", nil)
+			return
+		default:
+			// No answer: the refund may have gone through. The reservation
+			// stays — cancelling it could pay the Stars out twice.
+			log.Printf("refund %s from %d: no answer (%v) — reservation kept, check by hand", charge, from.ID, err)
+			b.say(ctx, chat, "Возврат отправлен, но Telegram не подтвердил его. Если звёзды не вернутся в течение суток — напишите /paysupport.", nil)
+			return
 		}
-		b.say(ctx, chat, "Telegram не принял возврат. Баланс не изменился; напишите /paysupport.", nil)
-		return
 	}
 	b.say(ctx, chat, fmt.Sprintf("Возвращено %d ⭐.", amount), nil)
 }

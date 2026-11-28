@@ -84,6 +84,14 @@ type keyboard struct {
 	Rows [][]button `json:"inline_keyboard"`
 }
 
+// tgError: Telegram answered and refused (ok=false) — a definite outcome,
+// unlike a network failure, after which the call may or may not have worked.
+type tgError struct {
+	Method, Description string
+}
+
+func (e *tgError) Error() string { return e.Method + ": " + e.Description }
+
 // call posts a method and decodes "result" into out (may be nil).
 func (t *telegram) call(ctx context.Context, method string, params, out any) error {
 	body, err := json.Marshal(params)
@@ -110,7 +118,7 @@ func (t *telegram) call(ctx context.Context, method string, params, out any) err
 		return fmt.Errorf("%s: decode: %w", method, err)
 	}
 	if !env.OK {
-		return fmt.Errorf("%s: %s", method, env.Description)
+		return &tgError{Method: method, Description: env.Description}
 	}
 	if out != nil {
 		return json.Unmarshal(env.Result, out)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ type fakeTG struct {
 	links     []string
 	preAnswer []bool
 	refunded  []string
+	refundErr error // what refundStars answers
 }
 
 func (f *fakeTG) sendStarsInvoice(_ context.Context, _ int64, _, _, payload string, stars int) error {
@@ -31,6 +33,9 @@ func (f *fakeTG) answerPreCheckout(_ context.Context, _ string, ok bool, _ strin
 	return nil
 }
 func (f *fakeTG) refundStars(_ context.Context, _ int64, charge string) error {
+	if f.refundErr != nil {
+		return f.refundErr
+	}
 	f.refunded = append(f.refunded, charge)
 	return nil
 }
@@ -60,6 +65,8 @@ type fakeAPI struct {
 	enabled     map[string]bool
 	reserved    []string
 	listSubs    map[int64][]listSubscription // tg → subscriptions
+	down        bool                         // the server answers 503
+	cancelled   []string
 }
 
 func (f *fakeAPI) listInfo(_ context.Context, code string) (*listInfo, error) {
@@ -127,6 +134,9 @@ func (f *fakeAPI) cancel(_ context.Context, _ int64, code string) (int64, error)
 	return time.Now().UnixMilli(), nil
 }
 func (f *fakeAPI) topUp(_ context.Context, tg int64, amount int, charge string) (int, error) {
+	if f.down {
+		return 0, &apiError{503, ""}
+	}
 	if _, ok := f.accounts[tg]; !ok {
 		return 0, &apiError{404, "not_found"}
 	}
@@ -153,7 +163,10 @@ func (f *fakeAPI) reserveRefund(_ context.Context, _ int64, charge string) (int,
 	f.reserved = append(f.reserved, charge)
 	return a, nil
 }
-func (f *fakeAPI) cancelRefund(context.Context, int64, string) error { return nil }
+func (f *fakeAPI) cancelRefund(_ context.Context, _ int64, charge string) error {
+	f.cancelled = append(f.cancelled, charge)
+	return nil
+}
 
 func (f *fakeAPI) getAccount(_ context.Context, tg int64) (*account, error) {
 	if a, ok := f.accounts[tg]; ok {
@@ -215,6 +228,7 @@ func newTestBot() (*bot, *fakeTG, *fakeAPI) {
 	api := &fakeAPI{accounts: map[int64]*account{}, taken: map[string]bool{"busy": true}, topups: map[string]int{}, enabled: map[string]bool{}}
 	b := newBot(config{siteURL: "https://lunlun.email", mailHost: "mail.lunlun.email", credsTTL: time.Hour}, tg, api)
 	b.del = loadDeletions("") // in memory
+	b.topups = loadTopUps("")
 	return b, tg, api
 }
 
@@ -415,5 +429,43 @@ func TestListSubscribeFlow(t *testing.T) {
 	step(b, msg(member, "/start l_zzz"))
 	if !strings.Contains(tg.last().text, "нет") {
 		t.Fatalf("unknown list: %q", tg.last().text)
+	}
+}
+
+func TestTopUpWaitsWhileServerIsDown(t *testing.T) {
+	b, tg, api := newTestBot()
+	api.accounts[5] = &account{Login: "a", Address: "a@lunlun.email"}
+	api.down = true
+	pay := &tgSuccessfulPayment{Currency: "XTR", TotalAmount: 100, InvoicePayload: topUpPrefix + "100", TelegramPaymentChargeID: "ch1"}
+	b.paid(context.Background(), 5, tgUser{ID: 5}, pay)
+	if len(b.topups.snapshot()) != 1 || api.balance != 0 {
+		t.Fatalf("queued %v, balance %d", b.topups.snapshot(), api.balance)
+	}
+	b.retryTopUpsOnce(context.Background()) // still down
+	api.down = false
+	b.retryTopUpsOnce(context.Background())
+	if len(b.topups.snapshot()) != 0 || api.balance != 100 || !strings.Contains(tg.last().text, "зачислено") {
+		t.Fatalf("after retry: %v, balance %d, %q", b.topups.snapshot(), api.balance, tg.last().text)
+	}
+	// A wrong currency is not credited, the payment goes back.
+	b.paid(context.Background(), 5, tgUser{ID: 5}, &tgSuccessfulPayment{Currency: "USD", TotalAmount: 5, InvoicePayload: topUpPrefix + "5", TelegramPaymentChargeID: "ch2"})
+	if api.balance != 100 || len(tg.refunded) != 1 {
+		t.Fatalf("foreign currency: balance %d, refunded %v", api.balance, tg.refunded)
+	}
+}
+
+func TestRefundWithoutAnswerKeepsReservation(t *testing.T) {
+	b, tg, api := newTestBot()
+	api.accounts[6] = &account{Login: "b", Address: "b@lunlun.email"}
+	api.topups["c1"], api.topups["c2"] = 50, 50
+	tg.refundErr = errors.New("refundStarPayment: request failed")
+	b.refund(context.Background(), 6, tgUser{ID: 6}, "c1")
+	if len(api.cancelled) != 0 {
+		t.Fatal("reservation cancelled although the refund may have gone through")
+	}
+	tg.refundErr = &tgError{Method: "refundStarPayment", Description: "Bad Request: CHARGE_NOT_FOUND"}
+	b.refund(context.Background(), 6, tgUser{ID: 6}, "c2")
+	if len(api.cancelled) != 1 {
+		t.Fatal("definite refusal did not cancel the reservation")
 	}
 }

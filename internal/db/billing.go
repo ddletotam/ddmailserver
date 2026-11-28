@@ -139,6 +139,26 @@ func (db *DB) EnableFeature(userID int64, feature string, refID int64, price int
 	case err == nil && s.Status == "active" && s.PaidUntil > now:
 		b, err := balanceOf(tx, userID)
 		return &s, b, err
+	case err == nil && s.Status == "active" && s.PaidUntil+GracePeriod > now:
+		// In the grace period: pay the overdue month on this subscription.
+		// A new one would be a second active subscription charged twice.
+		b, err := balanceOf(tx, userID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if b < s.Price {
+			return nil, b, ErrInsufficientFunds
+		}
+		if _, err := tx.Exec(`UPDATE subscriptions SET paid_until = paid_until + $2, updated_at = $3 WHERE id = $1`,
+			s.ID, SubscriptionPeriod, now); err != nil {
+			return nil, 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO balance_ops (user_id, kind, amount, subscription_id, note, created_at)
+			VALUES ($1, 'charge', $2, $3, $4, $5)`, userID, -s.Price, s.ID, feature+" renewal", now); err != nil {
+			return nil, 0, err
+		}
+		s.PaidUntil += SubscriptionPeriod
+		return &s, b - s.Price, tx.Commit()
 	case err == nil && s.Status == "cancelled" && s.PaidUntil > now:
 		if _, err := tx.Exec(`UPDATE subscriptions SET status = 'active', updated_at = $2 WHERE id = $1`, s.ID, now); err != nil {
 			return nil, 0, err
@@ -460,13 +480,22 @@ func (db *DB) BalanceHistory(userID int64, limit int) ([]BalanceOp, error) {
 // setMailboxBySub turns the mailbox or mailing list of a per-item
 // subscription on or off: an off mailbox takes no mail and its own sign-in
 // stops, an off list takes no letters and no subscribers; nothing is deleted.
+//
+// Off only when no other subscription for the same item still works: an old
+// cancelled one ending must not switch off a mailbox paid again since.
 func setMailboxBySub(q querier, subID int64, enabled bool) error {
+	other, args := `TRUE`, []any{subID, enabled}
+	if !enabled {
+		other = `NOT EXISTS (SELECT 1 FROM subscriptions s, subscriptions o WHERE o.id = $1 AND s.id <> o.id
+			AND s.user_id = o.user_id AND s.feature = o.feature AND s.ref_id = o.ref_id AND ` + effective("$3") + `)`
+		args = append(args, timeutil.Now())
+	}
 	if _, err := q.Exec(`UPDATE mailboxes SET enabled = $2 WHERE id = (
-		SELECT ref_id FROM subscriptions WHERE id = $1 AND feature = 'mailbox')`, subID, enabled); err != nil {
+		SELECT ref_id FROM subscriptions WHERE id = $1 AND feature = 'mailbox') AND `+other, args...); err != nil {
 		return fmt.Errorf("mailbox of subscription %d: %w", subID, err)
 	}
 	if _, err := q.Exec(`UPDATE mailing_lists SET enabled = $2 WHERE id = (
-		SELECT ref_id FROM subscriptions WHERE id = $1 AND feature = 'mailing_list')`, subID, enabled); err != nil {
+		SELECT ref_id FROM subscriptions WHERE id = $1 AND feature = 'mailing_list') AND `+other, args...); err != nil {
 		return fmt.Errorf("list of subscription %d: %w", subID, err)
 	}
 	return nil
