@@ -330,3 +330,22 @@ func (db *DB) RecordSendFailures(userID int64, failures map[string]string) error
 	}
 	return nil
 }
+
+// SendStopped: userID's billing owner is under the autostop now — messages
+// already queued wait too, or a spammer's backlog would still go out.
+func (db *DB) SendStopped(userID int64) (bool, error) {
+	owner, err := billingOwner(db, userID)
+	if err != nil {
+		return false, err
+	}
+	since, err := freeTierSince(db, owner)
+	if err != nil || since == 0 {
+		return false, err
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(DISTINCT address) FROM send_failures WHERE user_id = $1 AND created_at > $2`,
+		owner, timeutil.Now()-24*3600*1000).Scan(&n); err != nil {
+		return false, err
+	}
+	return n >= FreeBounceStop, nil
+}

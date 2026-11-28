@@ -600,6 +600,12 @@ func (s *Scheduler) scheduleSMTPSend() {
 		tracker := outbox.New(s.database, s.notifyHub)
 
 		if msg.AccountID == 0 {
+			// Autostop: a stopped sender's queue waits too (it goes out
+			// when the stop is over).
+			if stopped, err := s.database.SendStopped(msg.UserID); err == nil && stopped {
+				deferred++
+				continue
+			}
 			// Direct delivery for local domain senders
 			direct := smtpclient.NewDirectSendTask(msg, s.database, s.getHostname(), s.dkimSigner)
 			if len(s.outbound) > 0 {

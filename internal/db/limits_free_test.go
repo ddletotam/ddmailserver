@@ -232,3 +232,20 @@ func TestFreeTierParallelSends(t *testing.T) {
 		t.Fatalf("%d parallel sends accepted, want %d", n, FreeRecipientsPerDay)
 	}
 }
+
+func TestSendStoppedHoldsQueue(t *testing.T) {
+	d, _, uid := billingEnv(t)
+	if stopped, err := d.SendStopped(uid); err != nil || stopped {
+		t.Fatalf("fresh: %v %v", stopped, err)
+	}
+	dead := map[string]string{}
+	for i := 0; i < FreeBounceStop; i++ {
+		dead[fmt.Sprintf("q%d@example.com", i)] = "rejected"
+	}
+	if err := d.RecordSendFailures(uid, dead); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, err := d.SendStopped(uid); err != nil || !stopped {
+		t.Fatalf("after failures: %v %v", stopped, err)
+	}
+}
