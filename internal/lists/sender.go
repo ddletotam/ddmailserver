@@ -92,6 +92,7 @@ func (s *Sender) Run(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
+				d.MessageID = MessageID(d.ID, d.ListAddr)
 				err, permanent := s.send(d, issues[d.IssueID])
 				if err != nil {
 					log.Printf("lists: letter %d of %s to %s: %v (permanent=%v)", d.ID, d.ListAddr, logmask.Addr(d.Email), err, permanent)
@@ -115,7 +116,8 @@ func (s *Sender) Run(ctx context.Context) {
 
 func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (error, bool) {
 	l := Letter{ListAddr: d.ListAddr, ListTitle: d.ListTitle, To: d.Email, Token: d.Token,
-		BaseURL: s.BaseURL, BotName: s.BotName, Now: time.Now()}
+		BaseURL: s.BaseURL, BotName: s.BotName, Now: time.Now(), MessageID: d.MessageID}
+	envFrom := BounceAddress(d.ID, d.ListAddr)
 	var msg []byte
 	if d.IssueID == 0 {
 		msg = Confirmation(l)
@@ -139,7 +141,7 @@ func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (error, bool) {
 			if perr != nil {
 				parsed = &parser.ParsedMessage{RawData: msg, RawSize: int64(len(msg))}
 			}
-			env := localdelivery.Envelope{From: d.ListAddr, Trusted: true}
+			env := localdelivery.Envelope{From: envFrom, Trusted: true}
 			_, env.FromDomain, _ = strings.Cut(d.ListAddr, "@")
 			res, errs := s.Local.Deliver(env, msg, parsed, []*localdelivery.Recipient{rcpt})
 			if len(res) == 1 && res[0] == localdelivery.Failed {
@@ -163,6 +165,6 @@ func (s *Sender) send(d db.ListDelivery, issueRaw []byte) (error, bool) {
 	if send == nil {
 		send = smtpclient.SendDirectEachVia
 	}
-	err := send(d.ListAddr, []string{d.Email}, msg, helo, ip)[d.Email]
+	err := send(envFrom, []string{d.Email}, msg, helo, ip)[d.Email]
 	return err, smtpclient.IsPermanent(err)
 }

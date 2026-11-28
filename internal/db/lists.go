@@ -53,6 +53,7 @@ var (
 	ErrConfirmPending    = errors.New("confirmation already sent")
 	ErrTooManyConfirms   = errors.New("too many subscriptions today")
 	ErrSubscriberUnknown = errors.New("subscriber not found")
+	ErrListTierTooSmall  = errors.New("list has more subscribers than the tier")
 )
 
 // MailingList is one list with its subscriber counts.
@@ -504,6 +505,8 @@ type ListDelivery struct {
 	ListTitle  string
 	ListAddr   string
 	ListUserID int64
+	// MessageID of the letter as sent; filled in by the sender.
+	MessageID string
 }
 
 // listLease: a claimed letter is not handed out again for this long, so a
@@ -551,11 +554,13 @@ func (db *DB) ListIssueRaw(issueID int64) ([]byte, error) {
 // FinishListDelivery records how a letter went: sent (sendErr nil), failed
 // for good (permanent — the address does not exist: the subscriber is
 // dropped, and a list collecting ListBounceStop of those in a day is stopped
-// for a day), or failed for now — tried again later.
+// for a day), or failed for now — tried again later. d.MessageID, set by the
+// sender, is kept to match later reports (DSN, complaints) to the letter.
 func (db *DB) FinishListDelivery(d ListDelivery, sendErr error, permanent bool) error {
 	now := timeutil.Now()
 	if sendErr == nil {
-		_, err := db.Exec(`UPDATE list_deliveries SET status = 'sent', done_at = $2, last_error = '' WHERE id = $1`, d.ID, now)
+		_, err := db.Exec(`UPDATE list_deliveries SET status = 'sent', done_at = $2, last_error = '', message_id = $3
+			WHERE id = $1`, d.ID, now, d.MessageID)
 		return err
 	}
 	msg := sendErr.Error()
@@ -577,34 +582,199 @@ func (db *DB) FinishListDelivery(d ListDelivery, sendErr error, permanent bool) 
 		return err
 	}
 	if permanent {
-		if _, err := tx.Exec(`UPDATE list_subscribers SET status = 'bounced', changed_at = $2
-			WHERE id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1)`, d.ID, now); err != nil {
+		if err := dropBouncedSubscriber(tx, d.ID, d.ListID, d.ListUserID, d.ListAddr, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM list_deliveries WHERE status = 'pending'
-			AND subscriber_id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1)`, d.ID); err != nil {
+	}
+	return tx.Commit()
+}
+
+// dropBouncedSubscriber takes the address of a failed delivery off its list
+// and stops a list that collected ListBounceStop such addresses in a day.
+func dropBouncedSubscriber(tx querier, deliveryID, listID, ownerID int64, listAddr string, now int64) error {
+	if _, err := tx.Exec(`UPDATE list_subscribers SET status = 'bounced', changed_at = $2
+		WHERE id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1) AND status <> 'unsubscribed'`, deliveryID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM list_deliveries WHERE status = 'pending'
+		AND subscriber_id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1)`, deliveryID); err != nil {
+		return err
+	}
+	var bounced int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries WHERE list_id = $1 AND permanent AND done_at > $2`,
+		listID, now-dayMS).Scan(&bounced); err != nil {
+		return err
+	}
+	if bounced < ListBounceStop {
+		return nil
+	}
+	return stopList(tx, listID, ownerID, now+dayMS, now, "list_stopped", fmt.Sprintf(
+		"Рассылка %s остановлена на сутки: за последние 24 часа %d адресов подписчиков оказались несуществующими. "+
+			"Неотправленные письма уйдут после остановки; такие адреса из рассылки уже убраны.", listAddr, bounced))
+}
+
+// stopList stops a list until the given time (unless it is stopped longer)
+// and tells its owner once.
+func stopList(tx querier, listID, ownerID, until, now int64, kind, text string) error {
+	res, err := tx.Exec(`UPDATE mailing_lists SET stopped_until = $2 WHERE id = $1 AND stopped_until < $2`, listID, until)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return notifyUserOnce(tx, ownerID, kind, text, dayMS)
+	}
+	return nil
+}
+
+// ListComplaintStop: complaints of recipients («это спам») within 24 hours
+// after which a list stops for ListComplaintPause; the owner is told.
+const (
+	ListComplaintStop  = 3
+	ListComplaintPause = 7 * dayMS
+)
+
+// ListReportTarget is the delivery a report (late bounce, complaint) is about.
+type ListReportTarget struct {
+	DeliveryID int64
+	ListID     int64
+	OwnerID    int64
+	ListAddr   string
+	Email      string
+	MessageID  string
+	Status     string
+}
+
+// ListDeliveryForReport returns the delivery id refers to; ErrListNotFound — none.
+func (db *DB) ListDeliveryForReport(id int64) (*ListReportTarget, error) {
+	var t ListReportTarget
+	err := db.QueryRow(`SELECT ld.id, ld.list_id, l.user_id, l.local_part || '@' || d.domain, s.email, ld.message_id, ld.status
+		FROM list_deliveries ld JOIN list_subscribers s ON s.id = ld.subscriber_id
+		JOIN mailing_lists l ON l.id = ld.list_id JOIN domains d ON d.id = l.domain_id
+		WHERE ld.id = $1`, id).Scan(&t.DeliveryID, &t.ListID, &t.OwnerID, &t.ListAddr, &t.Email, &t.MessageID, &t.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrListNotFound
+	}
+	return &t, err
+}
+
+// ListLateBounce records a bounce that came by mail after the letter was
+// accepted: the address does not exist after all.
+func (db *DB) ListLateBounce(t *ListReportTarget) error {
+	now := timeutil.Now()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	res, err := tx.Exec(`UPDATE list_deliveries SET status = 'failed', permanent = true, done_at = $2,
+		last_error = 'bounce received later' WHERE id = $1 AND status = 'sent'`, t.DeliveryID, now)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil // already counted
+	}
+	if err := dropBouncedSubscriber(tx, t.DeliveryID, t.ListID, t.OwnerID, t.ListAddr, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListComplaint records a recipient's complaint about a letter: the address
+// is unsubscribed at once, and ListComplaintStop complaints in a day stop the
+// list for ListComplaintPause.
+func (db *DB) ListComplaint(t *ListReportTarget) error {
+	now := timeutil.Now()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	res, err := tx.Exec(`UPDATE list_deliveries SET complained_at = $2 WHERE id = $1 AND complained_at = 0`, t.DeliveryID, now)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil // the same complaint again
+	}
+	if _, err := tx.Exec(`UPDATE list_subscribers SET status = 'unsubscribed', changed_at = $2
+		WHERE id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1) AND status IN ('active', 'pending')`, t.DeliveryID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM list_deliveries WHERE status = 'pending'
+		AND subscriber_id = (SELECT subscriber_id FROM list_deliveries WHERE id = $1)`, t.DeliveryID); err != nil {
+		return err
+	}
+	var complaints int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries WHERE list_id = $1 AND complained_at > $2`,
+		t.ListID, now-dayMS).Scan(&complaints); err != nil {
+		return err
+	}
+	if complaints >= ListComplaintStop {
+		if err := stopList(tx, t.ListID, t.OwnerID, now+ListComplaintPause, now, "list_complaints", fmt.Sprintf(
+			"Рассылка %s остановлена на 7 дней: за сутки %d получателей пометили её письма как спам. "+
+				"Пожаловавшиеся адреса из рассылки убраны. Если остановка ошибочна — напишите в поддержку.", t.ListAddr, complaints)); err != nil {
 			return err
 		}
-		var bounced int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM list_deliveries WHERE list_id = $1 AND permanent AND done_at > $2`,
-			d.ListID, now-dayMS).Scan(&bounced); err != nil {
+	}
+	return tx.Commit()
+}
+
+// ChangeListTier sets a list's subscriber ceiling. Fewer than the list has
+// (active + waiting) — ErrListTierTooSmall. With price >= 0 the list is paid
+// for: going up charges the difference of the monthly prices at once, going
+// down takes effect at once and is cheaper from the next renewal.
+func (db *DB) ChangeListTier(userID, listID int64, tier, price int) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if err := lockUser(tx, userID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM list_subscribers s WHERE s.list_id = l.id AND s.status IN ('active', 'pending'))
+		FROM mailing_lists l WHERE l.id = $1 AND l.user_id = $2 FOR UPDATE`, listID, userID).Scan(&count); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrListNotFound
+		}
+		return err
+	}
+	if tier < count {
+		return ErrListTierTooSmall
+	}
+	now := timeutil.Now()
+	if price >= 0 {
+		var subID int64
+		var old int
+		err := tx.QueryRow(`SELECT s.id, s.price FROM subscriptions s WHERE s.user_id = $1 AND s.feature = $2 AND s.ref_id = $3
+			AND `+effective("$4")+` ORDER BY s.id DESC LIMIT 1`, userID, FeatureMailingList, listID, now).Scan(&subID, &old)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrListOff
+		}
+		if err != nil {
 			return err
 		}
-		if bounced >= ListBounceStop {
-			res, err := tx.Exec(`UPDATE mailing_lists SET stopped_until = $2 WHERE id = $1 AND stopped_until <= $3`,
-				d.ListID, now+dayMS, now)
+		if diff := price - old; diff > 0 {
+			b, err := balanceOf(tx, userID)
 			if err != nil {
 				return err
 			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				if err := notifyUserOnce(tx, d.ListUserID, "list_stopped", fmt.Sprintf(
-					"Рассылка %s остановлена на сутки: за последние 24 часа %d адресов подписчиков оказались несуществующими. "+
-						"Неотправленные письма уйдут после остановки; такие адреса из рассылки уже убраны.", d.ListAddr, bounced),
-					dayMS); err != nil {
-					return err
-				}
+			if b < diff {
+				return ErrInsufficientFunds
+			}
+			if _, err := tx.Exec(`INSERT INTO balance_ops (user_id, kind, amount, subscription_id, note, created_at)
+				VALUES ($1, 'charge', $2, $3, $4, $5)`, userID, -diff, subID, fmt.Sprintf("%s tier %d", FeatureMailingList, tier), now); err != nil {
+				return err
 			}
 		}
+		if _, err := tx.Exec(`UPDATE subscriptions SET price = $2, updated_at = $3 WHERE id = $1`, subID, price, now); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE mailing_lists SET tier = $2 WHERE id = $1`, listID, tier); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

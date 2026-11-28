@@ -148,3 +148,76 @@ func TestListSuspendedWithSubscription(t *testing.T) {
 		t.Fatalf("subscribe to an unpaid list: %v", err)
 	}
 }
+
+func TestListLateBounceComplaintAndTier(t *testing.T) {
+	d, uid, l := listEnv(t)
+	if _, err := d.Exec(`UPDATE mailing_lists SET tier = 100 WHERE id = $1`, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	tg := int64(999000 + time.Now().UnixNano()%1000)
+	for i := 0; i < ListComplaintStop+1; i++ {
+		if _, _, err := d.Subscribe(l.Code, tg, fmt.Sprintf("c%d@example.org", i), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.PostToList(l.Address(), uid, 5, "Hi", []byte("Subject: Hi\r\n\r\nx\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	ds, _ := d.ClaimListDeliveries(100)
+	for i := range ds {
+		ds[i].MessageID = fmt.Sprintf("<list.%d.%024d@x>", ds[i].ID, i)
+		if err := d.FinishListDelivery(ds[i], nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A late bounce drops the address, twice is counted once.
+	tgt, err := d.ListDeliveryForReport(ds[0].ID)
+	if err != nil || tgt.MessageID != ds[0].MessageID || tgt.Email != ds[0].Email {
+		t.Fatalf("target: %v %+v", err, tgt)
+	}
+	for i := 0; i < 2; i++ {
+		if err := d.ListLateBounce(tgt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := d.MailingListByID(l.ID); got.Active != ListComplaintStop {
+		t.Fatalf("active after bounce: %d", got.Active)
+	}
+	// Complaints: each unsubscribes; ListComplaintStop of them stop the list.
+	for i := 1; i <= ListComplaintStop; i++ {
+		tgt, _ := d.ListDeliveryForReport(ds[i].ID)
+		if err := d.ListComplaint(tgt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := d.MailingListByID(l.ID)
+	if got.Active != 0 || got.StoppedUntil < timeutil.Now()+ListComplaintPause-60000 {
+		t.Fatalf("after complaints: active %d, stopped until %d", got.Active, got.StoppedUntil)
+	}
+
+	// Tier: up charges the difference, below the subscriber count is refused.
+	if _, err := d.AddTopUp(uid, 100, fmt.Sprintf("t%d", uid)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.EnableFeature(uid, FeatureMailingList, l.ID, 50); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ChangeListTier(uid, l.ID, 500, 150); !errors.Is(err, ErrInsufficientFunds) {
+		t.Fatalf("not enough for the difference: %v", err)
+	}
+	if err := d.ChangeListTier(uid, l.ID, 500, 90); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := d.Balance(uid); b != 10 {
+		t.Fatalf("balance after upgrade = %d, want 100-50-40", b)
+	}
+	if _, _, err := d.Subscribe(l.Code, tg, "z@example.org", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ChangeListTier(uid, l.ID+1000000, 100, 50); !errors.Is(err, ErrListNotFound) {
+		t.Fatalf("someone else's list: %v", err)
+	}
+	if err := d.ChangeListTier(uid, l.ID, 0, -1); !errors.Is(err, ErrListTierTooSmall) {
+		t.Fatalf("below subscribers: %v", err)
+	}
+}

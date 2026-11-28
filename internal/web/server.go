@@ -359,6 +359,7 @@ func (s *Server) setupRoutes() {
 	web.HandleFunc("/lists", s.HandleMyListsPage).Methods("GET")
 	web.HandleFunc("/lists/add", s.HandleMyAddList).Methods("POST")
 	web.HandleFunc("/lists/{id:[0-9]+}/delete", s.HandleMyDeleteList).Methods("POST")
+	web.HandleFunc("/lists/{id:[0-9]+}/tier", s.HandleMyListTier).Methods("POST")
 	web.HandleFunc("/lists/{id:[0-9]+}/subscribers/{sid:[0-9]+}/delete", s.HandleMyRemoveSubscriber).Methods("POST")
 
 	// Accounts web pages

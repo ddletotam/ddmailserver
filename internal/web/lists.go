@@ -362,6 +362,45 @@ func (s *Server) HandleMyDeleteList(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
+// HandleMyListTier changes a list's subscriber ceiling: going up charges the
+// difference of the monthly prices at once, going down is cheaper from the
+// next renewal.
+func (s *Server) HandleMyListTier(w http.ResponseWriter, r *http.Request) {
+	user, l, ok := s.myList(w, r)
+	if !ok {
+		return
+	}
+	tier, _ := strconv.Atoi(r.FormValue("tier"))
+	billed := s.billed(user.ID)
+	price := -1
+	for _, t := range s.listTiers(billed) {
+		if t.Size == tier {
+			price = t.Price
+		}
+	}
+	if price < 0 {
+		respondError(w, http.StatusBadRequest, "Выберите число подписчиков")
+		return
+	}
+	if !billed {
+		price = -1 // not paid for
+	}
+	err := s.database.ChangeListTier(user.ID, l.ID, tier, price)
+	switch {
+	case err == nil:
+		respondJSON(w, http.StatusOK, map[string]int{"tier": tier})
+	case errors.Is(err, db.ErrListTierTooSmall):
+		respondError(w, http.StatusConflict, fmt.Sprintf("В рассылке уже %d подписчиков вместе с ждущими подтверждения — меньший потолок не подойдёт", l.Active+l.Pending))
+	case errors.Is(err, db.ErrInsufficientFunds):
+		respondError(w, http.StatusPaymentRequired, "На балансе не хватает звёзд на разницу в цене. Пополните баланс в боте.")
+	case errors.Is(err, db.ErrListOff):
+		respondError(w, http.StatusConflict, "Рассылка не оплачена — сначала оплатите её")
+	default:
+		log.Printf("my lists: tier of %d: %v", l.ID, err)
+		respondError(w, http.StatusInternalServerError, "Не получилось сменить потолок")
+	}
+}
+
 // HandleMyRemoveSubscriber: the owner takes an address off the list.
 func (s *Server) HandleMyRemoveSubscriber(w http.ResponseWriter, r *http.Request) {
 	user, l, ok := s.myList(w, r)

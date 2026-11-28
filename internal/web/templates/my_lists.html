@@ -30,7 +30,7 @@
                     Как это работает: пишете письмо на адрес рассылки со своего ящика — оно уходит каждому подписчику отдельно,
                     от имени рассылки, ответы приходят вам. Не больше 5 писем в сутки.<br>
                     Подписываются люди только сами — по ссылке на бота, с подтверждением адреса. Загрузить свой список адресов нельзя.
-                    В каждом письме есть ссылка «Отписаться». Если за сутки 5 адресов подписчиков окажутся несуществующими, рассылка остановится на сутки.
+                    В каждом письме есть ссылка «Отписаться». Если за сутки 5 адресов подписчиков окажутся несуществующими, рассылка остановится на сутки; если 3 получателя пометят письма как спам — на 7 дней.
                     {{if .Billed}}<br>Оплата — с баланса ({{.Balance}} ⭐), раз в месяц, за каждую рассылку. <a href="{{.BotURL}}" target="_blank" rel="noopener">Пополнить в боте</a>.{{end}}
                 </div>
             </div>
@@ -51,6 +51,13 @@
                 <div class="mb-2">Подписчиков: <b>{{.Active}}</b> из {{.Tier}}{{if .Pending}}, ждут подтверждения: {{.Pending}}{{end}}.
                     {{if eq .Paid "active"}}<span class="text-muted">Оплачена, продление {{.Until}}.</span>{{else if eq .Paid "cancelled"}}<span class="text-muted">Работает до {{.Until}}.</span>{{else if eq .Paid "ended"}}<span class="text-muted">Оплата закончилась.</span>{{end}}
                 </div>
+                <form class="tier-form d-flex flex-wrap gap-2 mb-3" data-list="{{.ID}}">
+                    <select name="tier" class="form-select w-auto">
+                        {{$cur := .Tier}}{{range $.Tiers}}<option value="{{.Size}}" {{if eq .Size $cur}}selected{{end}}>до {{.Size}} подписчиков{{if .Price}} — {{.Price}} ⭐ в месяц{{end}}</option>{{end}}
+                    </select>
+                    <button type="submit" class="btn btn-outline-primary">Сменить потолок</button>
+                    {{if $.Billed}}<span class="text-muted small align-self-center">Больше — разница в цене спишется сразу; меньше — дешевле со следующего месяца.</span>{{end}}
+                </form>
                 <div class="input-group mb-3" style="max-width:560px">
                     <span class="input-group-text">Ссылка для подписки</span>
                     <input type="text" class="form-control" value="{{.Link}}" readonly onclick="this.select()">
@@ -104,6 +111,12 @@
     document.getElementById('list-form').addEventListener('submit', function (e) {
         e.preventDefault();
         post('/lists/add', new FormData(e.target)).then(function () { location.reload(); }).catch(function (err) { say(err.message); });
+    });
+    document.querySelectorAll('form.tier-form').forEach(function (f) {
+        f.addEventListener('submit', function (e) {
+            e.preventDefault();
+            post('/lists/' + f.dataset.list + '/tier', new FormData(f)).then(function () { location.reload(); }).catch(function (err) { say(err.message); });
+        });
     });
     document.querySelectorAll('[data-post]').forEach(function (b) {
         b.addEventListener('click', function () {

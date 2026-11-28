@@ -11,6 +11,8 @@ import (
 	"io"
 	"mime"
 	"net/mail"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,20 +28,38 @@ type Letter struct {
 	BaseURL   string // https://mail.lunlun.email
 	BotName   string // robotohobot
 	Now       time.Time
+	MessageID string // "" — a random one
 }
 
 func (l Letter) unsubscribeURL() string { return l.BaseURL + "/l/u/" + l.Token }
 func (l Letter) confirmURL() string     { return l.BaseURL + "/l/c/" + l.Token }
 
-func (l Letter) domain() string {
-	_, d, _ := strings.Cut(l.ListAddr, "@")
-	return d
-}
-
-func messageID(domain string) string {
+// MessageID is the Message-ID of a list letter: the delivery id ties a
+// later complaint to it, the random part makes it unguessable.
+func MessageID(deliveryID int64, listAddr string) string {
+	_, domain, _ := strings.Cut(listAddr, "@")
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
-	return "<list." + hex.EncodeToString(b) + "@" + domain + ">"
+	return fmt.Sprintf("<list.%d.%s@%s>", deliveryID, hex.EncodeToString(b), domain)
+}
+
+var listMessageIDRe = regexp.MustCompile(`^<list\.(\d+)\.[0-9a-f]{24}@[^>]+>$`)
+
+// DeliveryOfMessageID is the delivery a list letter's Message-ID names.
+func DeliveryOfMessageID(mid string) (int64, bool) {
+	m := listMessageIDRe.FindStringSubmatch(strings.TrimSpace(mid))
+	if m == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(m[1], 10, 64)
+	return id, err == nil
+}
+
+// BounceAddress is the envelope sender of a list letter (VERP): a bounce
+// coming back to it names the delivery.
+func BounceAddress(deliveryID int64, listAddr string) string {
+	local, domain, _ := strings.Cut(listAddr, "@")
+	return fmt.Sprintf("%s+b%d@%s", local, deliveryID, domain)
 }
 
 func (l Letter) commonHeaders(w *strings.Builder, subject string) {
@@ -48,7 +68,11 @@ func (l Letter) commonHeaders(w *strings.Builder, subject string) {
 	fmt.Fprintf(w, "To: <%s>\r\n", l.To)
 	fmt.Fprintf(w, "Subject: %s\r\n", subject)
 	fmt.Fprintf(w, "Date: %s\r\n", l.Now.Format(time.RFC1123Z))
-	fmt.Fprintf(w, "Message-ID: %s\r\n", messageID(l.domain()))
+	mid := l.MessageID
+	if mid == "" {
+		mid = MessageID(0, l.ListAddr)
+	}
+	fmt.Fprintf(w, "Message-ID: %s\r\n", mid)
 	w.WriteString("MIME-Version: 1.0\r\n")
 }
 

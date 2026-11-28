@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ddletotam/ddmailserver/internal/db"
+	"github.com/ddletotam/ddmailserver/internal/lists"
 	"github.com/ddletotam/ddmailserver/internal/parser"
 	"github.com/ddletotam/ddmailserver/internal/smtp/localdelivery"
 	"github.com/emersion/go-smtp"
@@ -30,6 +32,82 @@ type Session struct {
 	senderIP   string
 	recipients []*Recipient
 	conn       *smtp.Conn // HELO name and TLS state for the Received header
+	// mailSeen: MAIL FROM was given — "<>" (a bounce) leaves from empty.
+	mailSeen bool
+	// listReports: deliveries of mailing-list letters this message (a
+	// bounce to a VERP address) reports on; it is not stored anywhere.
+	listReports []int64
+}
+
+// listReporter is what reports on mailing-list letters need (db.DB).
+type listReporter interface {
+	ListDeliveryForReport(id int64) (*db.ListReportTarget, error)
+	ListLateBounce(t *db.ListReportTarget) error
+	ListComplaint(t *db.ListReportTarget) error
+}
+
+// listBounceTarget: email is the VERP address of a list letter
+// (list+b<id>@domain) of a list hosted here.
+func (s *Session) listBounceTarget(email string) (int64, bool) {
+	lr, ok := s.directory.(listReporter)
+	if !ok {
+		return 0, false
+	}
+	listAddr, id, ok := lists.ParseBounceAddress(email)
+	if !ok {
+		return 0, false
+	}
+	t, err := lr.ListDeliveryForReport(id)
+	if err != nil || !strings.EqualFold(t.ListAddr, listAddr) {
+		return 0, false
+	}
+	return id, true
+}
+
+// handleListBounce records the failed subscribers a bounce reports.
+func (s *Session) handleListBounce(raw []byte) {
+	lr := s.directory.(listReporter)
+	failed := lists.FailedRecipients(raw)
+	for _, id := range s.listReports {
+		t, err := lr.ListDeliveryForReport(id)
+		if err != nil {
+			continue
+		}
+		for _, f := range failed {
+			if strings.EqualFold(f, t.Email) {
+				if err := lr.ListLateBounce(t); err != nil {
+					log.Printf("MX: list bounce of delivery %d: %v", id, err)
+				} else {
+					log.Printf("MX: list %s: late bounce for delivery %d", t.ListAddr, id)
+				}
+				break
+			}
+		}
+	}
+}
+
+// handleListComplaint: an ARF complaint about a list letter unsubscribes its
+// recipient. The full Message-ID must match the one sent — its random part
+// is known only to the recipient, so a complaint can't be forged blindly.
+func (s *Session) handleListComplaint(raw []byte) {
+	lr, ok := s.directory.(listReporter)
+	if !ok {
+		return
+	}
+	mid := lists.ComplaintMessageID(raw)
+	id, ok := lists.DeliveryOfMessageID(mid)
+	if !ok {
+		return
+	}
+	t, err := lr.ListDeliveryForReport(id)
+	if err != nil || t.MessageID == "" || t.MessageID != mid {
+		return
+	}
+	if err := lr.ListComplaint(t); err != nil {
+		log.Printf("MX: list complaint on delivery %d: %v", id, err)
+		return
+	}
+	log.Printf("MX: list %s: complaint on delivery %d", t.ListAddr, id)
 }
 
 // AuthPlain - MX server does not require authentication
@@ -42,6 +120,7 @@ func (s *Session) AuthPlain(username, password string) error {
 func (s *Session) Mail(from string, opts *smtp.MailOptions) error {
 	log.Printf("MX: MAIL FROM: %s", from)
 	s.from = from
+	s.mailSeen = true
 
 	// Extract domain for SPF check
 	email := s.extractEmail(from)
@@ -59,6 +138,11 @@ func (s *Session) Rcpt(to string, opts *smtp.RcptOptions) error {
 	email := s.extractEmail(to)
 	rcpt, err := localdelivery.Lookup(s.directory, email)
 	if err != nil {
+		// A bounce of a mailing-list letter, to its VERP address.
+		if id, ok := s.listBounceTarget(email); ok {
+			s.listReports = append(s.listReports, id)
+			return nil
+		}
 		return rcptError(email, err)
 	}
 
@@ -108,11 +192,13 @@ func rcptError(email string, err error) error {
 func (s *Session) Data(r io.Reader) error {
 	log.Printf("MX: Receiving message from %s to %d recipients", s.from, len(s.recipients))
 
-	if s.from == "" {
+	// An empty reverse-path ("<>") is a bounce and is legitimate; only a
+	// missing MAIL command is an error.
+	if !s.mailSeen {
 		return errors.New("503 No sender specified")
 	}
 
-	if len(s.recipients) == 0 {
+	if len(s.recipients) == 0 && len(s.listReports) == 0 {
 		return errors.New("503 No valid recipients")
 	}
 
@@ -121,6 +207,17 @@ func (s *Session) Data(r io.Reader) error {
 	if _, err := io.Copy(&buf, r); err != nil {
 		return fmt.Errorf("failed to read message: %w", err)
 	}
+
+	// Reports on mailing-list letters: a bounce to the VERP address is
+	// consumed here; a complaint (ARF) is acted on and still delivered to
+	// the mailbox it was sent to.
+	if len(s.listReports) > 0 {
+		s.handleListBounce(buf.Bytes())
+		if len(s.recipients) == 0 {
+			return nil
+		}
+	}
+	s.handleListComplaint(buf.Bytes())
 
 	// Our own trace header (RFC 5321 §4.4): who handed the message over, and
 	// whether over TLS. Without it the stored message had no record of this
@@ -270,7 +367,9 @@ func sanitizeTrace(v string) string {
 func (s *Session) Reset() {
 	log.Printf("MX: Session reset")
 	s.from = ""
+	s.mailSeen = false
 	s.recipients = nil
+	s.listReports = nil
 }
 
 // Logout is called when the client logs out
