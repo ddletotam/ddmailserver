@@ -164,6 +164,11 @@ func TestBotAPISignupCeiling(t *testing.T) {
 
 func TestBotAPINotices(t *testing.T) {
 	s, database, _ := newBotEnv(t)
+	// Notices left by other tests in the shared test database would push
+	// this one off the page.
+	if _, err := database.Exec(`UPDATE bot_notices SET sent_at = 1 WHERE sent_at IS NULL OR sent_at = 0`); err != nil {
+		t.Fatal(err)
+	}
 	var id int64
 	if err := database.QueryRow(`INSERT INTO bot_notices (tg_user_id, kind, text, created_at) VALUES (77, 'test', 'привет', 0) RETURNING id`).Scan(&id); err != nil {
 		t.Fatal(err)
@@ -341,6 +346,10 @@ func TestMyDomainsAndMailboxes(t *testing.T) {
 	}
 	// The separate mailbox's sending counts against the owner's limits.
 	mb, _ := database.GetMailbox(domID, "info")
+	// (The paid route needs the owner past the warm-up week.)
+	if _, err := database.Exec(`UPDATE users SET created_at = $2 WHERE id = $1`, u.ID, time.Now().Add(-8*24*time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 	if owner, err := database.OutboundClass(mb.PrincipalID); err != nil || owner != db.OutboundPaid {
 		t.Fatalf("class of the separate mailbox = %q, %v", owner, err)
 	}
