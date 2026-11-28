@@ -73,3 +73,10 @@ func (db *DB) DKIMSigner(domain string) (crypto.Signer, error) {
 	}
 	return x509.ParsePKCS1PrivateKey(block.Bytes)
 }
+
+// DeleteDKIMKey removes the key of a domain that is no longer on the server.
+func (db *DB) DeleteDKIMKey(domain string) error {
+	_, err := db.Exec(`DELETE FROM dkim_keys WHERE domain = $1 AND NOT EXISTS (SELECT 1 FROM domains WHERE lower(domain) = $1)`,
+		strings.ToLower(domain))
+	return err
+}

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/emersion/go-msgauth/dkim"
 )
@@ -29,10 +30,20 @@ type Signer struct {
 	selector string
 	keys     map[string]crypto.Signer
 	// resolve finds keys not in keys — those of users' own domains, kept in
-	// the database (SetResolver). Found keys are cached in keys.
-	resolve func(domain string) crypto.Signer
-	mu      sync.Mutex
+	// the database (SetResolver). Found keys are cached in resolved for
+	// resolvedTTL: a domain deleted and added again gets a new key, and the
+	// old one must not keep signing.
+	resolve  func(domain string) crypto.Signer
+	mu       sync.Mutex
+	resolved map[string]resolvedKey
 }
+
+type resolvedKey struct {
+	key crypto.Signer
+	at  time.Time
+}
+
+const resolvedTTL = 10 * time.Minute
 
 // NewEmpty is a Signer with no file keys, for a server whose keys all come
 // from the resolver.
@@ -53,6 +64,11 @@ func (s *Signer) SetResolver(r func(domain string) crypto.Signer) {
 func (s *Signer) key(domain string) (crypto.Signer, bool) {
 	s.mu.Lock()
 	k, ok := s.keys[domain]
+	if !ok {
+		if r, hit := s.resolved[domain]; hit && time.Since(r.at) < resolvedTTL {
+			k, ok = r.key, true
+		}
+	}
 	s.mu.Unlock()
 	if ok || s.resolve == nil {
 		return k, ok
@@ -62,7 +78,10 @@ func (s *Signer) key(domain string) (crypto.Signer, bool) {
 		return nil, false
 	}
 	s.mu.Lock()
-	s.keys[domain] = k
+	if s.resolved == nil {
+		s.resolved = map[string]resolvedKey{}
+	}
+	s.resolved[domain] = resolvedKey{key: k, at: time.Now()}
 	s.mu.Unlock()
 	return k, true
 }

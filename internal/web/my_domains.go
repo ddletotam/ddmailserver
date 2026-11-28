@@ -25,6 +25,12 @@ import (
 
 const domainVerifyPrefix = "ddmail-verify="
 
+// Domains a user may have, and unverified ones at once.
+const (
+	maxUserDomains       = 20
+	maxUnverifiedDomains = 3
+)
+
 // DNSRecord is a record the domain owner publishes.
 type DNSRecord struct {
 	Type  string
@@ -62,6 +68,22 @@ type MyDomainsData struct {
 	BotURL       string
 }
 
+// SetOutboundIPs: the extra source IPs mail leaves from (config outbound),
+// listed in the SPF record users publish — else mail from them fails SPF.
+func (s *Server) SetOutboundIPs(ips []string) { s.outboundIPs = ips }
+
+func (s *Server) spfOutbound() string {
+	var b strings.Builder
+	for _, ip := range s.outboundIPs {
+		if strings.Contains(ip, ":") {
+			b.WriteString(" ip6:" + ip)
+		} else {
+			b.WriteString(" ip4:" + ip)
+		}
+	}
+	return b.String()
+}
+
 func (s *Server) mailHost() string {
 	if h := s.publicEndpoints.Hostname; h != "" {
 		return h
@@ -75,7 +97,7 @@ func (s *Server) domainRecords(d *models.Domain) []DNSRecord {
 	recs := []DNSRecord{
 		{"TXT", d.Domain, domainVerifyPrefix + d.VerifyToken, "подтверждение владения"},
 		{"MX", d.Domain, "10 " + host + ".", "куда доставлять почту"},
-		{"TXT", d.Domain, "v=spf1 mx a:" + host + " ~all", "SPF: кто может отправлять от имени домена"},
+		{"TXT", d.Domain, "v=spf1 mx a:" + host + s.spfOutbound() + " ~all", "SPF: кто может отправлять от имени домена"},
 	}
 	if pub, err := s.database.EnsureDKIMKey(d.Domain); err == nil {
 		recs = append(recs, DNSRecord{"TXT", "mf._domainkey." + d.Domain, "v=DKIM1; k=rsa; p=" + pub, "DKIM: подпись писем"})
@@ -167,6 +189,24 @@ func (s *Server) HandleMyAddDomain(w http.ResponseWriter, r *http.Request) {
 	if s.bot != nil && (name == s.bot.domain || strings.HasSuffix(name, "."+s.bot.domain)) {
 		respondError(w, http.StatusBadRequest, "Этот домен принадлежит сервису")
 		return
+	}
+	// Every domain costs an RSA key: a ceiling, and few unverified at once
+	// (review 2026-11-28: /domains/add in a loop).
+	if own, err := s.database.GetDomainsByUserID(user.ID); err == nil {
+		unverified := 0
+		for _, od := range own {
+			if !od.Verified {
+				unverified++
+			}
+		}
+		if len(own) >= maxUserDomains {
+			respondError(w, http.StatusConflict, fmt.Sprintf("Доменов может быть не больше %d", maxUserDomains))
+			return
+		}
+		if unverified >= maxUnverifiedDomains {
+			respondError(w, http.StatusConflict, "Сначала подтвердите или удалите уже добавленные домены")
+			return
+		}
 	}
 	d := &models.Domain{Domain: name, UserID: user.ID, Enabled: true}
 	if err := s.database.CreateDomain(d); err != nil {
@@ -270,6 +310,10 @@ func (s *Server) HandleMyDeleteDomain(w http.ResponseWriter, r *http.Request) {
 		log.Printf("my domains: delete %s: %v", d.Domain, err)
 		respondError(w, http.StatusInternalServerError, "Не получилось удалить домен")
 		return
+	}
+	// Its DKIM key goes too: whoever adds the domain next gets a new one.
+	if err := s.database.DeleteDKIMKey(d.Domain); err != nil {
+		log.Printf("my domains: dkim key of %s: %v", d.Domain, err)
 	}
 	respondJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }

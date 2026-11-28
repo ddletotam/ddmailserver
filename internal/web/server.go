@@ -25,7 +25,9 @@ import (
 
 // Server represents the web server
 type Server struct {
-	database *db.DB
+	// outboundIPs: extra source IPs of outgoing mail, for users' SPF.
+	outboundIPs []string
+	database    *db.DB
 	// bot — служебное API бота регистрации (bot_api.go); nil — выключено.
 	bot *botAPI
 	// lunlun — связка с lunlun.io (lunlun_link.go); nil — выключена.

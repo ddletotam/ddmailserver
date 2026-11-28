@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -456,6 +457,14 @@ func main() {
 	// Initialize web server
 	log.Printf("Initializing web server...")
 	webSrv := web.New(database, cfg.Security.JWTSecret, cfg.Server.WebHost, cfg.Server.WebPort, cfg.Server.Locale, &cfg.OAuth)
+	var outboundIPs []string
+	for _, r := range cfg.Outbound {
+		if net.ParseIP(r.IP) != nil {
+			outboundIPs = append(outboundIPs, r.IP)
+		}
+	}
+	sort.Strings(outboundIPs)
+	webSrv.SetOutboundIPs(outboundIPs)
 	webSrv.SetSyncIntervalSec(cfg.Sync.Interval)
 	webSrv.SetClientIPResolver(clientIPResolver)
 	webSrv.SetAuthLimiter(authLimiter)
