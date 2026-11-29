@@ -282,3 +282,37 @@ func mustToken(t *testing.T, d *DB, listID int64, email string) string {
 	}
 	return tok
 }
+
+func TestListConfirmationsGoFirstAndDefer(t *testing.T) {
+	d, uid, l := listEnv(t)
+	if _, err := d.Exec(`UPDATE mailing_lists SET tier = 100 WHERE id = $1`, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	tg := int64(666000000 + time.Now().UnixNano()%1000000)
+	for i := 0; i < 3; i++ {
+		if _, _, err := d.Subscribe(l.Code, tg, fmt.Sprintf("o%d-%d@example.org", i, tg), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.PostToList(l.Address(), uid, 9, "Hi", []byte("Subject: Hi\r\n\r\nx\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Subscribe(l.Code, tg+1, fmt.Sprintf("new-%d@example.org", tg), false); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := d.ClaimListDeliveries(1)
+	if err != nil || len(ds) != 1 || ds[0].IssueID != 0 {
+		t.Fatalf("first claimed: %v %+v", err, ds)
+	}
+	rest, _ := d.ClaimListDeliveries(10)
+	ids := []int64{}
+	for _, x := range rest {
+		ids = append(ids, x.ID)
+	}
+	if err := d.DeferListDeliveries(ids); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := d.ClaimListDeliveries(10); len(again) != 0 {
+		t.Fatalf("deferred letters handed out at once: %d", len(again))
+	}
+}

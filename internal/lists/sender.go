@@ -24,6 +24,7 @@ type Store interface {
 	ClaimListDeliveries(limit int) ([]db.ListDelivery, error)
 	ListIssueRaw(issueID int64) ([]byte, error)
 	FinishListDelivery(d db.ListDelivery, sendErr error, kind string) error
+	DeferListDeliveries(ids []int64) error
 }
 
 // Route is where a list owner's letters leave from: source IP and its EHLO
@@ -49,6 +50,9 @@ type Sender struct {
 const (
 	batch   = 60 // letters per run
 	workers = 4
+	// perDomain: letters to one recipient domain per run (a minute): big
+	// services throttle and junk a burst from a new sender.
+	perDomain = 20
 )
 
 // Run sends one batch; a run still going makes this one a no-op.
@@ -73,6 +77,22 @@ func (s *Sender) Run(ctx context.Context) {
 	}
 	if len(ds) == 0 {
 		return
+	}
+	// Pace per recipient domain: the excess waits for the next run.
+	perDom := map[string]int{}
+	kept, later := ds[:0], []int64{}
+	for _, d := range ds {
+		_, dom, _ := strings.Cut(strings.ToLower(d.Email), "@")
+		if perDom[dom] >= perDomain {
+			later = append(later, d.ID)
+			continue
+		}
+		perDom[dom]++
+		kept = append(kept, d)
+	}
+	ds = kept
+	if err := s.Store.DeferListDeliveries(later); err != nil {
+		log.Printf("lists: defer: %v", err)
 	}
 	issues := map[int64][]byte{}
 	for _, d := range ds {

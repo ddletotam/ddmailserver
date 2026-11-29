@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ddletotam/ddmailserver/internal/timeutil"
+	"github.com/lib/pq"
 )
 
 // Mailing lists (docs/lunlun-bot-plan.md, «Рассылки»; migrations/071). Spam is
@@ -573,7 +574,7 @@ func (db *DB) ClaimListDeliveries(limit int) ([]ListDelivery, error) {
 		WHERE ld.id IN (
 			SELECT x.id FROM list_deliveries x JOIN mailing_lists xl ON xl.id = x.list_id
 			WHERE x.status = 'pending' AND x.next_at <= $1 AND xl.enabled AND xl.stopped_until <= $1
-			ORDER BY x.next_at, x.id LIMIT $3 FOR UPDATE OF x SKIP LOCKED)
+			ORDER BY (x.issue_id IS NOT NULL), x.next_at, x.id LIMIT $3 FOR UPDATE OF x SKIP LOCKED)
 		AND s.id = ld.subscriber_id AND l.id = ld.list_id AND d.id = l.domain_id
 		RETURNING ld.id, ld.list_id, COALESCE(ld.issue_id, 0), ld.attempts, s.email, s.token, l.title,
 			l.local_part || '@' || d.domain, l.user_id`, now, now+listLease, limit)
@@ -591,6 +592,17 @@ func (db *DB) ClaimListDeliveries(limit int) ([]ListDelivery, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// DeferListDeliveries puts claimed letters back for a minute without
+// spending an attempt — the per-domain pace of the sender.
+func (db *DB) DeferListDeliveries(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := db.Exec(`UPDATE list_deliveries SET next_at = $2, attempts = GREATEST(attempts - 1, 0)
+		WHERE id = ANY($1) AND status = 'pending'`, pq.Array(ids), timeutil.Now()+60*1000)
+	return err
 }
 
 // ListIssueRaw returns the letter of an issue as the owner sent it.
