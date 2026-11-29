@@ -100,6 +100,11 @@ func reasonFor(err error) string {
 		// A refused RCPT is about the address; a refusal elsewhere (MAIL,
 		// DATA) is about the message or the sender.
 		atRcpt := strings.Contains(err.Error(), "RCPT TO") || strings.Contains(err.Error(), "failed to set recipient")
+		if atRcpt && status == "" && code5xx(tp.Code) && policyRefusal(tp.Msg) {
+			// «550 blocked as spam» at RCPT, without an enhanced status: the
+			// address exists, the message (or we) were refused.
+			return outbox.ReasonRejected
+		}
 		return reasonForStatus(tp.Code, status, atRcpt)
 	}
 
@@ -143,3 +148,20 @@ func reasonForStatus(code int, status string, atRcpt bool) string {
 
 // FailureReason is the outbox.Reason* code of a delivery error.
 func FailureReason(err error) string { return reasonFor(err) }
+
+func code5xx(c int) bool { return c >= 500 && c < 600 }
+
+// policyRefusalWords: a refusal reply mentioning one of these is about
+// policy or reputation, not a missing mailbox.
+var policyRefusalWords = []string{"spam", "block", "policy", "reputation", "rbl", "blacklist", "blocklist",
+	"denied", "abuse", "suspicious", "dnsbl", "spf", "dkim", "dmarc", "rate", "too many", "not allowed"}
+
+func policyRefusal(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, w := range policyRefusalWords {
+		if strings.Contains(m, w) {
+			return true
+		}
+	}
+	return false
+}

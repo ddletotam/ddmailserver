@@ -1,6 +1,8 @@
 package lists
 
 import (
+	"fmt"
+	"net/textproto"
 	"strings"
 	"testing"
 )
@@ -59,5 +61,24 @@ func TestComplaintMessageID(t *testing.T) {
 	}
 	if ComplaintMessageID([]byte(dsn)) != "" || !strings.Contains(dsn, "delivery-status") {
 		t.Fatal("DSN read as complaint")
+	}
+}
+
+func TestFailKindSeparatesSpamFromGone(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&textproto.Error{Code: 550, Msg: "5.1.1 No such user"}, "gone"},
+		{fmt.Errorf("RCPT TO <x@y> failed: %w", &textproto.Error{Code: 550, Msg: "No such user here"}), "gone"},
+		{fmt.Errorf("RCPT TO <x@y> failed: %w", &textproto.Error{Code: 550, Msg: "Message rejected as spam"}), "refused"},
+		{fmt.Errorf("RCPT TO <x@y> failed: %w", &textproto.Error{Code: 550, Msg: "5.7.1 Blocked by policy"}), "refused"},
+		{&textproto.Error{Code: 550, Msg: "spam message rejected"}, "refused"},
+		{&textproto.Error{Code: 552, Msg: "5.2.2 Mailbox full"}, "refused"},
+	}
+	for _, c := range cases {
+		if got := failKind(c.err); got != c.want {
+			t.Errorf("%v → %q, want %q", c.err, got, c.want)
+		}
 	}
 }
