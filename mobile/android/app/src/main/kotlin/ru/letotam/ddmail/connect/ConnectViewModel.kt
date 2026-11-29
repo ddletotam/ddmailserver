@@ -109,15 +109,14 @@ class ConnectViewModel(
     }
 
     private fun apply(email: String, found: Found) {
-        val local = email.substringBeforeLast('@')
         val ddmailTaken = app.ddmailSession() != null
         if (found.ddmailUrl != null && !ddmailTaken) {
             _state.update {
                 it.copy(
                     step = ConnectStep.Found,
                     server = found.ddmailUrl!!,
-                    // Сервер входит по имени пользователя; чаще всего это часть до @.
-                    username = it.username.ifEmpty { local },
+                    // Сервер входит по адресу ящика или по имени учётки — адрес целиком.
+                    username = it.username.ifEmpty { email.trim() },
                 )
             }
             return

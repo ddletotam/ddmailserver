@@ -50,7 +50,7 @@ func (s *Server) HandleDesktopLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.database.GetUserByUsername(req.Username)
+	user, err := s.database.UserByLogin(strings.TrimSpace(req.Username))
 	if err != nil {
 		s.authLimiter.Failure(ip, req.Username, req.Password)
 		respondError(w, http.StatusUnauthorized, "invalid credentials")

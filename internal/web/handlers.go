@@ -240,7 +240,7 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get user
-	user, err := s.database.GetUserByUsername(req.Username)
+	user, err := s.database.UserByLogin(strings.TrimSpace(req.Username))
 	if err != nil {
 		s.authLimiter.Failure(ip, req.Username, req.Password)
 		respondHTMXError(w, r, http.StatusUnauthorized, "Invalid username or password")

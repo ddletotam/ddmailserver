@@ -634,10 +634,11 @@ fn apply_found(lw: &LoginWindow, email: &str, found: ddmail_core::discover::Foun
     if let Some(url) = found.ddmail_url {
         lw.set_mode(0);
         lw.set_server_url(url.into());
-        // Сервер входит по имени пользователя; чаще всего это часть до @.
+        // Сервер входит по адресу ящика или по имени учётки — подставляем
+        // адрес целиком: часть до @ бывает не именем учётки (ящик dd@ у
+        // учётки lucky).
         if lw.get_username().is_empty() {
-            let local = email.rsplit_once('@').map(|(l, _)| l).unwrap_or(email);
-            lw.set_username(local.into());
+            lw.set_username(email.trim().into());
         }
         lw.set_step(3);
         return;

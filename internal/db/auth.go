@@ -45,6 +45,12 @@ func (db *DB) AuthenticateProtocol(username, secret string) (*models.User, error
 			return mb, nil
 		}
 	}
+	// The address of a mailbox «для себя» signs into its owner's account.
+	if strings.Contains(username, "@") {
+		if owner, err := db.UserByMailboxAddress(username); err == nil {
+			username = owner.Username
+		}
+	}
 	if idx := strings.IndexByte(username, '@'); idx != -1 {
 		username = username[:idx]
 	}
@@ -86,4 +92,40 @@ func (db *DB) AuthenticateProtocol(username, secret string) (*models.User, error
 		return nil, ErrInvalidCredentials
 	}
 	return user, nil
+}
+
+// UserByMailboxAddress is the account an address-shaped login names: the
+// owner of the mailbox at that address, if the mailbox has no sign-in of
+// its own (a mailbox «для себя»). People type the address they read their
+// mail at, not the account name behind it (owner, 2026-11-29).
+func (db *DB) UserByMailboxAddress(addr string) (*models.User, error) {
+	local, domain, ok := strings.Cut(strings.ToLower(strings.TrimSpace(addr)), "@")
+	if !ok || local == "" || domain == "" {
+		return nil, ErrInvalidCredentials
+	}
+	d, err := db.GetDomainByName(domain)
+	if err != nil || d == nil || !d.Verified {
+		return nil, ErrInvalidCredentials
+	}
+	mb, err := db.GetMailbox(d.ID, local)
+	if err != nil || mb == nil || mb.PrincipalID != 0 {
+		return nil, ErrInvalidCredentials
+	}
+	return db.GetUserByID(mb.UserID)
+}
+
+// UserByLogin resolves the login of the web and desktop sign-in: the account
+// name, or the address of one of the account's own mailboxes.
+func (db *DB) UserByLogin(login string) (*models.User, error) {
+	u, err := db.GetUserByUsername(login)
+	if err == nil || !strings.Contains(login, "@") {
+		return u, err
+	}
+	if u, err := db.UserByMailboxAddress(login); err == nil {
+		return u, nil
+	}
+	// As the protocols do: an address names the user of its local part. The
+	// clients fill the login with the whole address now.
+	local, _, _ := strings.Cut(login, "@")
+	return db.GetUserByUsername(local)
 }

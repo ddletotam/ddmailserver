@@ -136,7 +136,6 @@ final class ConnectModel {
         progress = nil
         error = nil
         notice = nil
-        let local = address.split(separator: "@").dropLast().joined(separator: "@")
         search?.cancel()
         // Прогресс — потоком в порядке испускания (поиск отдаёт его под
         // замком), поиск — дочерней задачей: отмена `search` отменяет и его.
@@ -151,8 +150,8 @@ final class ConnectModel {
             sink.finish()
             guard let self, !Task.isCancelled else { return }
             if let url = r.ddmailURL {
-                // Сервер входит по имени пользователя; чаще всего это часть до @.
-                if username.isEmpty { username = local }
+                // Сервер входит по адресу ящика или по имени учётки — адрес целиком.
+                if username.isEmpty { username = address }
                 server = url
                 step = .found
                 return
