@@ -705,6 +705,9 @@ func stopList(tx querier, listID, ownerID, until, now int64, kind, text string) 
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
+		var login string
+		_ = tx.QueryRow(`SELECT username FROM users WHERE id = $1`, ownerID).Scan(&login)
+		notifyAdmins(tx, fmt.Sprintf("%s:%d", kind, listID), fmt.Sprintf("Рассылка пользователя %s: %s", login, text), dayMS)
 		return notifyUserOnce(tx, ownerID, kind, text, dayMS)
 	}
 	return nil

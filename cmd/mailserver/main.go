@@ -525,6 +525,22 @@ func main() {
 				publicURL = "https://mail." + cfg.BotAPI.Domain
 			}
 			webSrv.SetBotLinks(botName, publicURL)
+			if err := database.SetAdminTg(cfg.BotAPI.AdminTg); err != nil {
+				log.Printf("WARNING: bot_api.admin_tg: %v", err)
+			}
+			watch := cfg.BotAPI.WatchIPs
+			if len(watch) == 0 {
+				if addrs, err := net.LookupHost(hostname); err == nil {
+					for _, a := range addrs {
+						if net.ParseIP(a).To4() != nil {
+							watch = append(watch, a)
+						}
+					}
+				}
+				watch = append(watch, outboundIPs...)
+			}
+			scheduler.SetBlacklistWatch(watch)
+			log.Printf("Blacklist watch: %v", watch)
 			scheduler.EnableLists(publicURL, botName)
 			log.Printf("Mailing lists enabled (links %s, bot @%s)", publicURL, botName)
 		}

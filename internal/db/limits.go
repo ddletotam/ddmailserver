@@ -143,6 +143,11 @@ func checkFreeTierSend(q querier, msg *models.OutboxMessage) error {
 			24*3600*1000); err != nil {
 			log.Printf("free tier: %v", err)
 		}
+		var login string
+		_ = q.QueryRow(`SELECT username FROM users WHERE id = $1`, owner).Scan(&login)
+		notifyAdmins(q, fmt.Sprintf("send_stopped:%d", owner), fmt.Sprintf(
+			"Автостоп: у %s (id %d) за сутки %d недоставленных или отклонённых адресов — отправка остановлена на сутки.",
+			login, owner, bounced), 24*3600*1000)
 		return ErrSendStopped
 	}
 
@@ -348,4 +353,22 @@ func (db *DB) SendStopped(userID int64) (bool, error) {
 		return false, err
 	}
 	return n >= FreeBounceStop, nil
+}
+
+// NotifyOutgoingSpam tells the sender and the administrators that a message
+// was held as spam.
+func (db *DB) NotifyOutgoingSpam(userID int64, subject, why string) {
+	owner, err := billingOwner(db, userID)
+	if err != nil {
+		return
+	}
+	if err := notifyUserOnce(db, owner, "outgoing_spam", fmt.Sprintf(
+		"Письмо «%s» не отправлено: оно похоже на спам (%s). Если это ошибка — перепишите письмо проще; "+
+			"несколько таких писем подряд остановят отправку на сутки.", subject, why), 3600*1000); err != nil {
+		log.Printf("outgoing spam notice: %v", err)
+	}
+	var login string
+	_ = db.QueryRow(`SELECT username FROM users WHERE id = $1`, owner).Scan(&login)
+	notifyAdmins(db, fmt.Sprintf("outgoing_spam:%d", owner), fmt.Sprintf(
+		"Задержано как спам письмо %s (id %d): «%s» — %s", login, owner, subject, why), 3600*1000)
 }

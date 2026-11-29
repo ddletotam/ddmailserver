@@ -58,6 +58,14 @@ type DirectSendTask struct {
 	now func() time.Time
 	// lists takes letters to mailing-list addresses; nil — there are none.
 	lists ListPoster
+	// spamCheck judges the message of userID before it leaves; true — it
+	// looks like spam and is not sent (the reason goes to the sender).
+	spamCheck func(userID int64, parsed *parser.ParsedMessage) (bool, string)
+}
+
+// SetSpamCheck enables the outgoing spam check.
+func (t *DirectSendTask) SetSpamCheck(f func(userID int64, parsed *parser.ParsedMessage) (bool, string)) {
+	t.spamCheck = f
 }
 
 // ListPoster queues a letter sent to a mailing-list address
@@ -291,10 +299,25 @@ func (t *DirectSendTask) Execute(ctx context.Context) error {
 		parsed = &parser.ParsedMessage{RawData: emailData, RawSize: int64(len(emailData))}
 	}
 
+	// Outgoing spam check (sign-up service senders): a message that looks
+	// like spam goes nowhere; every recipient counts as refused, so a few of
+	// these trip the autostop.
+	var spamFailed []FailedRecipient
+	if t.spamCheck != nil {
+		if spam, why := t.spamCheck(msg.UserID, parsed); spam {
+			log.Printf("Message %d held as spam: %s", msg.ID, why)
+			for _, r := range recipients {
+				spamFailed = append(spamFailed, FailedRecipient{Address: envelopeAddress(r), Status: "5.7.1",
+					Reason: outbox.ReasonRejected, Diagnostic: "smtp; 550 5.7.1 Письмо похоже на спам и не отправлено: " + why, Detail: why})
+			}
+			recipients = nil
+		}
+	}
 	recipients, listDelivered, listFailed, listPending := t.postToLists(msg, original, recipients)
 	route := routeRecipients(t.local, msg.UserID, recipients)
 	route.self += listDelivered
 	route.failed = append(route.failed, listFailed...)
+	route.failed = append(route.failed, spamFailed...)
 	route.pending = append(route.pending, listPending...)
 	if len(route.external) > 0 && !t.signer.Has(msg.From) {
 		// Без подписи (и без SPF у домена) Mail.ru отвечает «550 spam

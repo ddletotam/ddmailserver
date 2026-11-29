@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/ddletotam/ddmailserver/internal/lists"
+	"github.com/ddletotam/ddmailserver/internal/rblwatch"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,6 +81,10 @@ type Scheduler struct {
 	// outbound: source IP and EHLO name of direct delivery by sender class
 	// (db.OutboundClass); empty — the system default for everyone.
 	outbound map[string]OutboundRoute
+	// watchIPs: outgoing IPs checked against blacklists daily
+	// (SetBlacklistWatch); rblLastRun — when.
+	watchIPs   atomic.Pointer[[]string]
+	rblLastRun time.Time
 	// lists sends mailing-list letters; nil — lists are off. Set after the
 	// scheduler started (the bot API is configured later), hence atomic.
 	lists atomic.Pointer[lists.Sender]
@@ -445,6 +451,7 @@ func (s *Scheduler) scheduleAllAccounts() {
 	// Run vault cleanup (permanently delete soft-deleted messages older than 30 days)
 	s.runVaultCleanup()
 	s.runBilling()
+	s.runBlacklistWatch()
 
 	// Prune the change journal (keep 30 days; advance low-watermark)
 	s.runJournalCompaction()
@@ -621,6 +628,7 @@ func (s *Scheduler) scheduleSMTPSend() {
 			if s.lists.Load() != nil {
 				direct.SetListPoster(s.database)
 			}
+			direct.SetSpamCheck(s.outgoingSpam)
 			sendTask = direct
 		} else {
 			// Relay through external SMTP account
@@ -972,4 +980,79 @@ func (s *Scheduler) runJournalCompaction() {
 	}
 
 	s.journalCompactLastRun = time.Now()
+}
+
+// outgoingWeights: what the outgoing check scores — the message itself
+// (text, links, attachments). Sender authentication and the network path
+// say nothing about our own users' mail before it is signed and sent.
+func outgoingWeights() map[string]float64 {
+	return map[string]float64{"chain": 0, "spf": 0, "rbl": 0, "dkim": 0, "dmarc": 0, "headers": 0, "sender": 0}
+}
+
+// outgoingSpamScore: the content score from which an outgoing message is
+// held. Lower than the inbound «spam» threshold (6): content is all that is
+// scored here, and an obvious scam letter makes about 4.5 of it; an ordinary
+// letter makes 0–1.
+const outgoingSpamScore = 4.0
+
+func outgoingIsSpam(a *parser.Analyzer, p *parser.ParsedMessage) bool {
+	a.AnalyzeWithUserConfig(p, "", "", nil, outgoingWeights())
+	return p.SpamScore >= outgoingSpamScore
+}
+
+// outgoingSpam: a sign-up service user's message that the analyzer calls
+// spam is not sent; the user and the administrators are told.
+func (s *Scheduler) outgoingSpam(userID int64, parsed *parser.ParsedMessage) (bool, string) {
+	if s.analyzer == nil || parsed == nil {
+		return false, ""
+	}
+	if class, err := s.database.OutboundClass(userID); err != nil || class == "" {
+		return false, "" // the server's own users are not judged
+	}
+	p := *parsed
+	if !outgoingIsSpam(s.analyzer, &p) {
+		return false, ""
+	}
+	why := strings.Join(p.SpamReasons, "; ")
+	if len(why) > 300 {
+		why = why[:300]
+	}
+	s.database.NotifyOutgoingSpam(userID, parsed.Subject, why)
+	return true, why
+}
+
+// SetBlacklistWatch sets the outgoing IPs checked against blacklists daily.
+func (s *Scheduler) SetBlacklistWatch(ips []string) { s.watchIPs.Store(&ips) }
+
+// runBlacklistWatch checks the outgoing IPs against blacklists once a day,
+// in the background; a listing is reported to the administrators.
+func (s *Scheduler) runBlacklistWatch() {
+	p := s.watchIPs.Load()
+	if p == nil || len(*p) == 0 || time.Since(s.rblLastRun) < 24*time.Hour {
+		return
+	}
+	s.rblLastRun = time.Now()
+	ips := append([]string(nil), (*p)...)
+	go func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
+		defer cancel()
+		listed, checked := 0, 0
+		for _, ip := range ips {
+			for _, list := range rblwatch.Lists() {
+				hit, code, err := rblwatch.Check(ctx, ip, list)
+				if err != nil {
+					log.Printf("Blacklists: %s in %s: %v", ip, list, err)
+					continue
+				}
+				checked++
+				if hit {
+					listed++
+					s.database.NotifyAdmins("rbl:"+ip+":"+list, fmt.Sprintf(
+						"IP %s в чёрном списке %s (ответ %s). Письма с него будут отклонять или класть в спам — "+
+							"выясните причину и запросите удаление на сайте списка.", ip, list, code), 24*3600*1000)
+				}
+			}
+		}
+		log.Printf("Blacklists: %d checks, %d listings", checked, listed)
+	}()
 }

@@ -249,3 +249,33 @@ func TestSendStoppedHoldsQueue(t *testing.T) {
 		t.Fatalf("after failures: %v %v", stopped, err)
 	}
 }
+
+func TestAutostopTellsAdmins(t *testing.T) {
+	d, raw, uid := billingEnv(t)
+	admin := int64(424242000 + time.Now().UnixNano()%1000)
+	if err := d.SetAdminTg([]int64{admin}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.SetAdminTg(nil)
+		_, _ = raw.Exec(`DELETE FROM bot_notices WHERE tg_user_id = $1`, admin)
+	})
+	dead := map[string]string{}
+	for i := 0; i < FreeBounceStop; i++ {
+		dead[fmt.Sprintf("a%d@example.com", i)] = "mailbox_unavailable"
+	}
+	if err := d.RecordSendFailures(uid, dead); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		err := d.CreateOutboxMessage(&models.OutboxMessage{UserID: uid, From: "a@b.c", To: "x@example.com", Subject: "s", Status: "pending"})
+		if !errors.Is(err, ErrSendStopped) {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM bot_notices WHERE tg_user_id = $1 AND kind = $2`,
+		admin, fmt.Sprintf("admin:send_stopped:%d", uid)).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("admin notices = %d, %v (want exactly one)", n, err)
+	}
+}

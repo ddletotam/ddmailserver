@@ -110,6 +110,10 @@ func (db *DB) CreateTelegramAccount(tgUserID int64, login, domain string, domain
 		return nil, fmt.Errorf("count sign-ups: %w", err)
 	}
 	if lastHour >= SignupsPerHour {
+		// Outside the transaction: it rolls back.
+		notifyAdmins(db, "signup_busy", fmt.Sprintf(
+			"Регистрации остановлены до конца часа: за час уже %d новых аккаунтов (потолок %d). Похоже на волну регистраций с ферм — проверьте последних в админке.",
+			lastHour, SignupsPerHour), 3600*1000)
 		return nil, ErrSignupBusy
 	}
 

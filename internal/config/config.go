@@ -65,6 +65,13 @@ type BotAPIConfig struct {
 	// PublicURL — адрес кабинета для ссылок в письмах рассылок (подтверждение,
 	// отписка). Пусто — https://mail.<domain>.
 	PublicURL string `yaml:"public_url"`
+	// AdminTg — Telegram id администраторов сервиса: им бот пишет об
+	// автостопах, потолке регистраций, остановленных рассылках, задержанном
+	// спаме и IP в чёрных списках.
+	AdminTg []int64 `yaml:"admin_tg"`
+	// WatchIPs — исходящие IP для ежедневной проверки по чёрным спискам.
+	// Пусто — адрес имени сервера и адреса из outbound.
+	WatchIPs []string `yaml:"watch_ips"`
 }
 
 // PushConfig — доставка push-уведомлений о новой почте (ios-behavior-contract
