@@ -359,6 +359,7 @@ func (s *Server) setupRoutes() {
 	web.HandleFunc("/mailboxes/add", s.HandleMyAddMailbox).Methods("POST")
 	web.HandleFunc("/mailboxes/{id:[0-9]+}/password", s.HandleMyMailboxPassword).Methods("POST")
 	web.HandleFunc("/mailboxes/{id:[0-9]+}/delete", s.HandleMyDeleteMailbox).Methods("POST")
+	web.HandleFunc("/notices/{id:[0-9]+}/dismiss", s.HandleDismissNotice).Methods("POST")
 	web.HandleFunc("/lists", s.HandleMyListsPage).Methods("GET")
 	web.HandleFunc("/lists/add", s.HandleMyAddList).Methods("POST")
 	web.HandleFunc("/lists/{id:[0-9]+}/delete", s.HandleMyDeleteList).Methods("POST")

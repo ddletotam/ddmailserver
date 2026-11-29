@@ -144,6 +144,18 @@ func (s *Server) buildFuncMap(data interface{}) template.FuncMap {
 	return template.FuncMap{
 		"t":           i18n.T,
 		"fmtDateTime": fmtDateTime,
+		// Service notices of the signed-in user, shown above every page
+		// until dismissed (db.notifyUserOnce; also in the bot and by mail).
+		"userNotices": func(u *models.User) []db.UserNotice {
+			if u == nil || s.database == nil {
+				return nil
+			}
+			ns, err := s.database.UnreadNotices(u.ID)
+			if err != nil {
+				log.Printf("notices of user %d: %v", u.ID, err)
+			}
+			return ns
+		},
 		"substr": func(str string, start, end int) string {
 			if len(str) < end {
 				return str
@@ -699,4 +711,20 @@ func (s *Server) HandleSettingsPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	s.clearSessionCookie(w, r)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// HandleDismissNotice hides a service notice from the cabinet pages.
+func (s *Server) HandleDismissNotice(w http.ResponseWriter, r *http.Request) {
+	user := s.GetUserFromContext(r.Context())
+	id, _ := strconv.ParseInt(mux.Vars(r)["id"], 10, 64)
+	if user == nil || id == 0 {
+		respondError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.database.DismissNotice(user.ID, id); err != nil {
+		log.Printf("dismiss notice %d: %v", id, err)
+		respondError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]bool{"dismissed": true})
 }

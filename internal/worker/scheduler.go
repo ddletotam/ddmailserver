@@ -83,8 +83,11 @@ type Scheduler struct {
 	outbound map[string]OutboundRoute
 	// watchIPs: outgoing IPs checked against blacklists daily
 	// (SetBlacklistWatch); rblLastRun — when.
-	watchIPs   atomic.Pointer[[]string]
-	rblLastRun time.Time
+	watchIPs atomic.Pointer[[]string]
+	// noticeDomain: notice letters come from noreply@ it; nil — off.
+	noticeDomain atomic.Pointer[string]
+	spaceLastRun time.Time
+	rblLastRun   time.Time
 	// lists sends mailing-list letters; nil — lists are off. Set after the
 	// scheduler started (the bot API is configured later), hence atomic.
 	lists atomic.Pointer[lists.Sender]
@@ -418,6 +421,7 @@ func (s *Scheduler) scheduleAllAccounts() {
 	if ls := s.lists.Load(); ls != nil {
 		go ls.Run(s.ctx)
 	}
+	s.runNoticeMail()
 
 	// Schedule CalDAV sync tasks
 	s.scheduleCalendarSync(paused)
@@ -452,6 +456,7 @@ func (s *Scheduler) scheduleAllAccounts() {
 	s.runVaultCleanup()
 	s.runBilling()
 	s.runBlacklistWatch()
+	s.runSpaceWatch()
 
 	// Prune the change journal (keep 30 days; advance low-watermark)
 	s.runJournalCompaction()

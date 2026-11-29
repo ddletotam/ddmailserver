@@ -546,6 +546,7 @@ func main() {
 			scheduler.SetBlacklistWatch(watch)
 			log.Printf("Blacklist watch: %v", watch)
 			scheduler.EnableLists(publicURL, botName)
+			scheduler.EnableNoticeMail(cfg.BotAPI.Domain)
 			log.Printf("Mailing lists enabled (links %s, bot @%s)", publicURL, botName)
 		}
 	}

@@ -206,6 +206,16 @@
                         <a class="btn-close" data-bs-dismiss="alert" aria-label="close"></a>
                     </div>
                     {{end}}
+                    {{range userNotices .User}}
+                    <div class="alert alert-warning alert-dismissible" role="alert" data-notice="{{.ID}}">
+                        <div class="d-flex">
+                            <div><i class="ti ti-bell me-2"></i></div>
+                            <div>{{.Text}} <span class="text-muted small ms-1">{{fmtDateTime .CreatedAt}}</span></div>
+                        </div>
+                        <a class="btn-close" data-bs-dismiss="alert" aria-label="Скрыть"
+                           onclick="fetch('/notices/{{.ID}}/dismiss',{method:'POST',credentials:'same-origin'})"></a>
+                    </div>
+                    {{end}}
                     {{template "content" .}}
                 </div>
             </div>
