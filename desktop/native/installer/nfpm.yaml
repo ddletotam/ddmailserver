@@ -4,7 +4,7 @@ name: ddmail
 arch: amd64
 platform: linux
 version: ${VERSION}
-release: 1
+release: ${RELEASE}
 section: mail
 priority: optional
 maintainer: DDMail <support@lunlun.email>
@@ -35,12 +35,14 @@ scripts:
   postremove: ${STAGE}/refresh-caches.sh
 
 # Бинарь собран под glibc 2.31 (build-packages.sh): Debian 11+, Ubuntu 20.04+,
-# RHEL 9+, Fedora. Прямые зависимости — dbus, X11, fontconfig; xkbcommon-x11
-# грузится на лету (раскладки под X11), без неё клиент запускается.
+# RHEL 9+, Fedora. Прямые зависимости — dbus, X11, fontconfig. Xcursor, Xrandr,
+# Xi и xkbcommon-x11 окно (winit) грузит на лету, без любой из них клиент не
+# запускается — проверено на чистых Fedora 40 и Debian 12 без рекомендуемых
+# пакетов (2026-11-29), поэтому они в depends.
 overrides:
   deb:
-    depends: [libc6 (>= 2.31), libdbus-1-3, libx11-6, libfontconfig1]
-    recommends: [libxkbcommon-x11-0, xdg-utils]
+    depends: [libc6 (>= 2.31), libdbus-1-3, libx11-6, libfontconfig1, libxcursor1, libxrandr2, libxi6, libxkbcommon-x11-0]
+    recommends: [xdg-utils]
   rpm:
-    depends: [glibc >= 2.31, dbus-libs, libX11, fontconfig]
-    recommends: [libxkbcommon-x11, xdg-utils]
+    depends: [glibc >= 2.31, dbus-libs, libX11, fontconfig, libXcursor, libXrandr, libXi, libxkbcommon-x11]
+    recommends: [xdg-utils]

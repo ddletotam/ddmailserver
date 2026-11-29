@@ -44,7 +44,9 @@ SH
 
 # nfpm подставляет переменные не во все поля (в contents.src — нет), поэтому
 # конфиг разворачиваем сами.
-sed -e "s|\${VERSION}|$VERSION|g" -e "s|\${STAGE}|$STAGE|g" installer/nfpm.yaml > "$STAGE/nfpm.yaml"
+# RELEASE — номер сборки пакета той же версии (исправлены только зависимости).
+RELEASE="${RELEASE:-1}"
+sed -e "s|\${VERSION}|$VERSION|g" -e "s|\${STAGE}|$STAGE|g" -e "s|\${RELEASE}|$RELEASE|g" installer/nfpm.yaml > "$STAGE/nfpm.yaml"
 mkdir -p "$OUT"
 for fmt in deb rpm; do
     "$NFPM" package -f "$STAGE/nfpm.yaml" -p "$fmt" -t "$OUT/"

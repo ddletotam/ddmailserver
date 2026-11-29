@@ -193,6 +193,12 @@ pub fn setup(
     on_open: impl Fn() + Send + 'static,
     on_quit: impl Fn() + Send + 'static,
 ) -> Option<Tray> {
+    // No session bus (a bare X server, a container, ssh -X): ksni would panic
+    // on its thread trying to start one. No bus — no tray; the window works.
+    if !session_bus_available() {
+        eprintln!("[tray] no D-Bus session bus — the tray icon is off");
+        return None;
+    }
     let service = ksni::TrayService::new(DdmailTray {
         unread: false,
         on_open: Box::new(on_open),
@@ -201,6 +207,18 @@ pub fn setup(
     let handle = service.handle();
     service.spawn();
     Some(Tray { handle })
+}
+
+/// A D-Bus session bus to register the tray with: the address desktops set,
+/// or the standard per-user socket.
+#[cfg(target_os = "linux")]
+fn session_bus_available() -> bool {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|d| std::path::Path::new(&d).join("bus").exists())
+        .unwrap_or(false)
 }
 
 /// 32×32 emerald (#10b981) icon in ksni's ARGB32 byte order ([A,R,G,B] per
