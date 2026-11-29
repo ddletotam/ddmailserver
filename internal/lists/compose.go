@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"net/mail"
@@ -35,6 +36,12 @@ type Letter struct {
 
 func (l Letter) unsubscribeURL() string { return l.BaseURL + "/l/u/" + l.Token }
 func (l Letter) confirmURL() string     { return l.BaseURL + "/l/c/" + l.Token }
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
 
 // MessageID is the Message-ID of a list letter: the delivery id ties a
 // later complaint to it, the random part makes it unguessable.
@@ -73,8 +80,8 @@ func BounceTag(deliveryID int64, token string) string {
 	return hex.EncodeToString(m.Sum(nil))[:12]
 }
 
-func (l Letter) commonHeaders(w *strings.Builder, subject string) {
-	from := mail.Address{Name: l.ListTitle, Address: l.ListAddr}
+func (l Letter) commonHeaders(w *strings.Builder, subject, fromName string) {
+	from := mail.Address{Name: fromName, Address: l.ListAddr}
 	fmt.Fprintf(w, "From: %s\r\n", from.String())
 	fmt.Fprintf(w, "To: <%s>\r\n", l.To)
 	fmt.Fprintf(w, "Subject: %s\r\n", subject)
@@ -87,17 +94,51 @@ func (l Letter) commonHeaders(w *strings.Builder, subject string) {
 	w.WriteString("MIME-Version: 1.0\r\n")
 }
 
-// Confirmation is the letter asking to confirm a subscription.
+// service is the name of the service, from BaseURL: https://mail.lunlun.email → lunlun.email.
+func (l Letter) service() string {
+	h := strings.TrimPrefix(strings.TrimPrefix(l.BaseURL, "https://"), "http://")
+	h, _, _ = strings.Cut(h, "/")
+	return strings.TrimPrefix(h, "mail.")
+}
+
+// Confirmation is the letter asking to confirm a subscription. It must not
+// look like phishing — a terse «confirm» with a lone link from an unknown
+// name is what Mail.ru took for spam (2026-11-28): it says who sends it and
+// why, how the request was made, what happens without a click, and comes as
+// text and HTML.
 func Confirmation(l Letter) []byte {
+	svc := l.service()
 	var w strings.Builder
-	l.commonHeaders(&w, mime.BEncoding.Encode("utf-8", "Подтвердите подписку на рассылку «"+l.ListTitle+"»"))
+	l.commonHeaders(&w, mime.BEncoding.Encode("utf-8", "Подтвердите подписку на «"+l.ListTitle+"»"),
+		"«"+l.ListTitle+"» через "+svc)
 	w.WriteString("Auto-Submitted: auto-generated\r\n")
+	boundary := "lunlun-confirm-" + randomHex(8)
+	fmt.Fprintf(&w, "Content-Type: multipart/alternative; boundary=\"%s\"\r\n\r\n", boundary)
+
+	when := l.Now.In(time.FixedZone("MSK", 3*3600)).Format("02.01.2006 в 15:04 (МСК)")
+	fmt.Fprintf(&w, "--%s\r\n", boundary)
 	outbox.WriteTextPart(&w, "text/plain", fmt.Sprintf(
 		"Здравствуйте!\n\n"+
-			"Через Telegram-бота @%s попросили подписать адрес %s на рассылку «%s» (%s).\n\n"+
-			"Подтвердить подписку:\n%s\n\n"+
-			"Если вы не подписывались — ничего не делайте: без подтверждения писем рассылки не будет.\n",
-		l.BotName, l.To, l.ListTitle, l.ListAddr, l.confirmURL()))
+			"%s через Telegram-бота @%s попросили присылать на адрес %s рассылку «%s» (её адрес — %s). "+
+			"Рассылки на %s работают только с согласия получателя, поэтому сначала мы спрашиваем вас.\n\n"+
+			"Чтобы подписаться, откройте ссылку и нажмите «Подтвердить подписку»:\n%s\n\n"+
+			"Если вы не подписывались — просто ничего не делайте. Без подтверждения адрес в рассылку не попадёт "+
+			"и других писем от неё не будет; через 48 часов запрос удалится сам.\n\n"+
+			"—\n%s — почта и рассылки. Это письмо отправлено автоматически, отвечать на него не нужно.\n",
+		when, l.BotName, l.To, l.ListTitle, l.ListAddr, svc, l.confirmURL(), svc))
+
+	e := html.EscapeString
+	fmt.Fprintf(&w, "--%s\r\n", boundary)
+	outbox.WriteTextPart(&w, "text/html", fmt.Sprintf(`<!doctype html><html lang="ru"><body style="margin:0;padding:24px;background:#f5f7fb;font-family:Arial,Helvetica,sans-serif;color:#1d273b">
+<div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:8px;padding:28px">
+<p style="margin:0 0 16px;font-size:16px">Здравствуйте!</p>
+<p style="margin:0 0 16px;font-size:15px;line-height:1.5">%s через Telegram-бота @%s попросили присылать на адрес <b>%s</b> рассылку <b>«%s»</b> (её адрес — %s). Рассылки на %s работают только с согласия получателя, поэтому сначала мы спрашиваем вас.</p>
+<p style="margin:24px 0"><a href="%s" style="background:#206bc4;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:6px;font-size:15px;display:inline-block">Подтвердить подписку</a></p>
+<p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#49566c">Если вы не подписывались — просто ничего не делайте. Без подтверждения адрес в рассылку не попадёт и других писем от неё не будет; через 48 часов запрос удалится сам.</p>
+<p style="margin:24px 0 0;font-size:12px;color:#8a94a6">%s — почта и рассылки. Это письмо отправлено автоматически, отвечать на него не нужно.</p>
+</div></body></html>`,
+		e(when), e(l.BotName), e(l.To), e(l.ListTitle), e(l.ListAddr), e(svc), e(l.confirmURL()), e(svc)))
+	fmt.Fprintf(&w, "--%s--\r\n", boundary)
 	return []byte(w.String())
 }
 
@@ -116,7 +157,7 @@ func Issue(l Letter, raw []byte) ([]byte, error) {
 	}
 	var w strings.Builder
 	subject := m.Header.Get("Subject")
-	l.commonHeaders(&w, subject)
+	l.commonHeaders(&w, subject, l.ListTitle)
 	if from := m.Header.Get("From"); from != "" {
 		fmt.Fprintf(&w, "Reply-To: %s\r\n", from)
 	}
@@ -124,7 +165,7 @@ func Issue(l Letter, raw []byte) ([]byte, error) {
 	fmt.Fprintf(&w, "List-Unsubscribe: <%s>\r\n", l.unsubscribeURL())
 	w.WriteString("List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n")
 	w.WriteString("Precedence: bulk\r\n")
-	boundary := "lunlun-list-" + hex.EncodeToString([]byte(l.Token))[:16]
+	boundary := "lunlun-list-" + randomHex(8)
 	fmt.Fprintf(&w, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n", boundary)
 
 	fmt.Fprintf(&w, "--%s\r\n", boundary)

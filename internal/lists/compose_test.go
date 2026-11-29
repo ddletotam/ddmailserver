@@ -67,3 +67,36 @@ func TestConfirmationHasLink(t *testing.T) {
 		t.Fatalf("body %q", body)
 	}
 }
+
+func TestConfirmationIsTextAndHTML(t *testing.T) {
+	l := Letter{ListAddr: "news@example.com", ListTitle: "Новости <&>", To: "sub@example.org", Token: "T0K",
+		BaseURL: "https://mail.lunlun.email", BotName: "robotohobot", Now: time.Unix(0, 0)}
+	m, err := mail.ReadMessage(bytes.NewReader(Confirmation(l)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, _ := (&mime.WordDecoder{}).DecodeHeader(m.Header.Get("From"))
+	if !strings.Contains(from, "через lunlun.email") {
+		t.Fatalf("From %q", from)
+	}
+	mt, params, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	if mt != "multipart/alternative" {
+		t.Fatalf("type %s", mt)
+	}
+	r := multipart.NewReader(m.Body, params["boundary"])
+	var types []string
+	for {
+		p, err := r.NextPart()
+		if err != nil {
+			break
+		}
+		body, _ := io.ReadAll(p)
+		types = append(types, p.Header.Get("Content-Type"))
+		if strings.HasPrefix(p.Header.Get("Content-Type"), "text/html") && strings.Contains(string(body), "<&>") {
+			t.Fatal("list title not escaped in HTML")
+		}
+	}
+	if len(types) != 2 {
+		t.Fatalf("parts %v", types)
+	}
+}
