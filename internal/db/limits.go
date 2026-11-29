@@ -131,10 +131,9 @@ func checkFreeTierSend(q querier, msg *models.OutboxMessage) error {
 
 	// Autostop applies to every account of the service, paid or not: a paid
 	// feature must never buy a way around spam protection.
-	var bounced int
-	if err := q.QueryRow(`SELECT COUNT(DISTINCT address) FROM send_failures WHERE user_id = $1 AND created_at > $2`,
-		owner, now-24*3600*1000).Scan(&bounced); err != nil {
-		return fmt.Errorf("undeliverable mail: %w", err)
+	bounced, err := failuresToday(q, owner, now)
+	if err != nil {
+		return err
 	}
 	if bounced >= FreeBounceStop {
 		if err := notifyUserOnce(q, owner, "send_stopped", fmt.Sprintf(
@@ -347,12 +346,68 @@ func (db *DB) SendStopped(userID int64) (bool, error) {
 	if err != nil || since == 0 {
 		return false, err
 	}
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(DISTINCT address) FROM send_failures WHERE user_id = $1 AND created_at > $2`,
-		owner, timeutil.Now()-24*3600*1000).Scan(&n); err != nil {
+	n, err := failuresToday(db, owner, timeutil.Now())
+	if err != nil {
 		return false, err
 	}
 	return n >= FreeBounceStop, nil
+}
+
+// FreeComplaintStop: complaints of recipients in 24 hours that count as a
+// full autostop — a complaint weighs FreeBounceStop/FreeComplaintStop
+// undeliverable addresses.
+const FreeComplaintStop = 2
+
+// failuresToday is the autostop count of owner for the last 24 hours:
+// undeliverable or refused addresses, plus complaints weighted so that
+// FreeComplaintStop of them reach FreeBounceStop.
+func failuresToday(q querier, owner, now int64) (int, error) {
+	var addrs, complaints int
+	if err := q.QueryRow(`SELECT
+		(SELECT COUNT(DISTINCT address) FROM send_failures WHERE user_id = $1 AND created_at > $2 AND reason <> 'complaint'),
+		(SELECT COUNT(*) FROM send_failures WHERE user_id = $1 AND created_at > $2 AND reason = 'complaint')`,
+		owner, now-24*3600*1000).Scan(&addrs, &complaints); err != nil {
+		return 0, fmt.Errorf("undeliverable mail: %w", err)
+	}
+	return addrs + (complaints*FreeBounceStop+FreeComplaintStop-1)/FreeComplaintStop, nil
+}
+
+// ComplaintOnMessage records a complaint from a feedback loop about the
+// message with Message-ID mid sent by a user of this server. Returns false
+// when no such message went out from here.
+func (db *DB) ComplaintOnMessage(mid string) (bool, error) {
+	mid = strings.Trim(strings.TrimSpace(mid), "<>")
+	if mid == "" {
+		return false, nil
+	}
+	var userID int64
+	err := db.QueryRow(`SELECT user_id FROM outbox_messages WHERE message_id = $1 ORDER BY id DESC LIMIT 1`, mid).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	owner, err := billingOwner(db, userID)
+	if err != nil {
+		return false, err
+	}
+	res, err := db.Exec(`INSERT INTO send_failures (user_id, address, reason, created_at)
+		SELECT $1::int, $2::varchar, 'complaint', $3::bigint WHERE NOT EXISTS (
+			SELECT 1 FROM send_failures WHERE user_id = $1::int AND address = $2::varchar AND reason = 'complaint')`,
+		owner, "complaint:"+mid, timeutil.Now())
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return true, nil // the same complaint again
+	}
+	var login string
+	_ = db.QueryRow(`SELECT username FROM users WHERE id = $1`, owner).Scan(&login)
+	notifyAdmins(db, fmt.Sprintf("complaint:%d", owner), fmt.Sprintf(
+		"Жалоба на спам от почтового сервиса на письмо пользователя %s (id %d). %d жалобы за сутки останавливают его отправку.",
+		login, owner, FreeComplaintStop), 3600*1000)
+	return true, nil
 }
 
 // NotifyOutgoingSpam tells the sender and the administrators that a message

@@ -47,6 +47,11 @@ type listReporter interface {
 	ListComplaint(t *db.ListReportTarget, fromFBL bool) error
 }
 
+// complaintRecorder records feedback-loop complaints on ordinary mail (db.DB).
+type complaintRecorder interface {
+	ComplaintOnMessage(mid string) (bool, error)
+}
+
 // fblDomains send feedback-loop complaints (ARF) of mail services. Their
 // reports, with SPF passing for the envelope sender, are trusted to stop a
 // list; anyone else's only unsubscribe the recipient.
@@ -110,7 +115,8 @@ func (s *Session) handleListBounce(raw []byte) {
 }
 
 // handleListComplaint: an ARF complaint about a list letter unsubscribes its
-// recipient. The full Message-ID must match the one sent — its random part
+// recipient; about an ordinary message sent from here (feedback loops only)
+// it counts toward its sender's autostop. The full Message-ID must match the one sent — its random part
 // is known only to the recipient, so a complaint can't be forged blindly.
 func (s *Session) handleListComplaint(raw []byte) {
 	lr, ok := s.directory.(listReporter)
@@ -120,6 +126,15 @@ func (s *Session) handleListComplaint(raw []byte) {
 	mid := lists.ComplaintMessageID(raw)
 	id, ok := lists.DeliveryOfMessageID(mid)
 	if !ok {
+		// An ordinary message of one of our users. Only a feedback loop's
+		// report counts: anyone else's could stop someone's sending.
+		if cr, isCR := s.directory.(complaintRecorder); isCR && mid != "" && s.fromFBL() {
+			if found, err := cr.ComplaintOnMessage(mid); err != nil {
+				log.Printf("MX: complaint on %s: %v", mid, err)
+			} else if found {
+				log.Printf("MX: feedback-loop complaint on a message sent from here")
+			}
+		}
 		return
 	}
 	t, err := lr.ListDeliveryForReport(id)

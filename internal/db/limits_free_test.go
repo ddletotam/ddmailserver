@@ -279,3 +279,29 @@ func TestAutostopTellsAdmins(t *testing.T) {
 		t.Fatalf("admin notices = %d, %v (want exactly one)", n, err)
 	}
 }
+
+func TestComplaintsStopSending(t *testing.T) {
+	d, raw, uid := billingEnv(t)
+	t.Cleanup(func() { _, _ = raw.Exec(`DELETE FROM outbox_messages WHERE user_id = $1`, uid) })
+	for i := 0; i < FreeComplaintStop; i++ {
+		mid := fmt.Sprintf("c%d.%d@lunlun.test", i, uid)
+		if _, err := raw.Exec(`INSERT INTO outbox_messages (user_id, from_addr, to_addr, subject, body, status, retries, created_at, updated_at, message_id)
+			VALUES ($1, 'a@b.c', 'x@y.z', 's', '', 'sent', 0, 0, 0, $2)`, uid, mid); err != nil {
+			t.Fatal(err)
+		}
+		if stopped, _ := d.SendStopped(uid); stopped {
+			t.Fatalf("stopped after %d complaints", i)
+		}
+		for j := 0; j < 2; j++ { // the same report twice counts once
+			if found, err := d.ComplaintOnMessage("<" + mid + ">"); err != nil || !found {
+				t.Fatalf("complaint %d: %v %v", i, found, err)
+			}
+		}
+	}
+	if stopped, err := d.SendStopped(uid); err != nil || !stopped {
+		t.Fatalf("after %d complaints: %v %v", FreeComplaintStop, stopped, err)
+	}
+	if found, _ := d.ComplaintOnMessage("<not-ours@example.com>"); found {
+		t.Fatal("a message not sent from here found")
+	}
+}
