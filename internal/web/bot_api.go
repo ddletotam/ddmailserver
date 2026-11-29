@@ -90,6 +90,8 @@ var botFeatureCatalog = []botFeature{
 		Description: "Дополнительный ящик на lunlun.email или на своём домене — для себя или с отдельным входом. Создаётся в кабинете, оплачивается за каждый."},
 	{Code: db.FeatureMailingList, Title: "Рассылка",
 		Description: "Свой список рассылки: пишете письмо на адрес рассылки — оно уходит всем подписчикам. Подписываются люди сами, через этого бота. Создаётся в кабинете, цена — по числу подписчиков."},
+	{Code: db.PriceShortAddress, Title: "Короткий адрес",
+		Description: "Адрес из 1–2 символов на lunlun.email, например a@lunlun.email или k7@lunlun.email — дополнительным ящиком. Создаётся в кабинете."},
 	{Code: db.FeatureSendLimits, Title: "Больше отправки",
 		Description: "До 300 писем и 100 разных получателей в сутки вместо 50 и 20."},
 }
@@ -445,7 +447,7 @@ func (s *Server) handleBotEnableFeature(w http.ResponseWriter, r *http.Request) 
 	// Only whole-account features from the catalog: mailboxes and lists are
 	// paid one by one when made in the cabinet, and a price key that is no
 	// feature (mailing_list_100) must not become a subscription.
-	if price <= 0 || !inCatalog || code == db.FeatureMailbox || code == db.FeatureMailingList {
+	if price <= 0 || !inCatalog || code == db.FeatureMailbox || code == db.FeatureMailingList || code == db.PriceShortAddress {
 		botError(w, http.StatusBadRequest, "unknown_feature")
 		return
 	}

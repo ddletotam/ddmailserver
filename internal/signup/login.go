@@ -61,6 +61,28 @@ func CheckLogin(login string) string {
 	return ""
 }
 
+// Short logins (1–2 characters) are not given away at sign-up — they would
+// all be taken at once — but sold as a paid address (docs/lunlun-bot-plan.md).
+const MaxShortLoginLen = 2
+
+// CheckShortLogin returns "" when login is a short login that may be sold:
+// 1–2 Latin letters or digits, starting with a letter; ReasonInvalid when it
+// is not a short login at all.
+func CheckShortLogin(login string) string {
+	if len(login) < 1 || len(login) > MaxShortLoginLen || login[0] < 'a' || login[0] > 'z' {
+		return ReasonInvalid
+	}
+	for i := 0; i < len(login); i++ {
+		if c := login[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return ReasonInvalid
+		}
+	}
+	if isReserved(login) {
+		return ReasonReserved
+	}
+	return ""
+}
+
 // reservedExact are role and system addresses (RFC 2142 and common practice).
 var reservedExact = map[string]bool{
 	"abuse": true, "admin": true, "administrator": true, "billing": true, "help": true,

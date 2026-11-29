@@ -472,3 +472,62 @@ func TestLunlunLink(t *testing.T) {
 		}
 	}
 }
+
+func TestShortAddressIsPaid(t *testing.T) {
+	s, database, _ := newBotEnv(t)
+	s.SetBotPrices(map[string]int{db.FeatureMailbox: 25, db.PriceShortAddress: 100})
+	tg := 7_100_000_000_000 + time.Now().UnixNano()%1_000_000_000
+	login := fmt.Sprintf("shorty%d", tg%100000)
+	if code, out := botCall(t, s, "POST", "/api/bot/v1/accounts", fmt.Sprintf(`{"tg_user_id":%d,"login":%q}`, tg, login)); code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM telegram_links WHERE tg_user_id = $1`, tg) })
+	u, _ := database.GetUserByUsername(login)
+	s.router.HandleFunc("/mailboxes/add", s.HandleMyAddMailbox).Methods("POST")
+	call := func(form url.Values) (int, map[string]any) {
+		req := httptest.NewRequest("POST", "/mailboxes/add", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req = req.WithContext(context.WithValue(req.Context(), userContextKey, u))
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, req)
+		out := map[string]any{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	svc, _ := database.GetDomainByName(s.bot.domain)
+	short := fmt.Sprintf("%c%d", 'a'+rune(tg%26), tg%10)
+	if mb, err := database.GetMailbox(svc.ID, short); err == nil && mb != nil {
+		_, _ = database.DeleteMailboxAndAccount(mb.ID) // left by an earlier run
+	}
+	if _, err := database.AddTopUp(u.ID, 150, fmt.Sprintf("short%d", tg)); err != nil {
+		t.Fatal(err)
+	}
+	code, out := call(url.Values{"domain_id": {fmt.Sprint(svc.ID)}, "local_part": {short}})
+	if code != 201 {
+		t.Fatalf("short address: %d %v", code, out)
+	}
+	t.Cleanup(func() {
+		if mb, err := database.GetMailbox(svc.ID, short); err == nil && mb != nil {
+			_, _ = database.DeleteMailboxAndAccount(mb.ID)
+		}
+	})
+	if b, _ := database.Balance(u.ID); b != 50 {
+		t.Fatalf("balance after a short address = %d, want 50", b)
+	}
+	three := "zz" + short[:1]
+	t.Cleanup(func() {
+		if mb, err := database.GetMailbox(svc.ID, three); err == nil && mb != nil && mb.UserID == u.ID {
+			_, _ = database.DeleteMailboxAndAccount(mb.ID)
+		}
+	})
+	if code, _ := call(url.Values{"domain_id": {fmt.Sprint(svc.ID)}, "local_part": {three}}); code == 201 {
+		// 3 characters: an ordinary mailbox at 25 — fine; just make sure it was not priced as short.
+		if b, _ := database.Balance(u.ID); b != 25 {
+			t.Fatalf("3-character address priced %d", 50-b)
+		}
+	}
+	s.SetBotPrices(map[string]int{db.FeatureMailbox: 25})
+	if code, _ := call(url.Values{"domain_id": {fmt.Sprint(svc.ID)}, "local_part": {"q"}}); code != 400 {
+		t.Fatalf("short address without a price: %d", code)
+	}
+}

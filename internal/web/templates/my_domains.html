@@ -7,7 +7,7 @@
         <div class="card">
             <div class="card-body d-flex flex-wrap gap-3 align-items-center">
                 <div><span class="text-muted">Баланс:</span> <b>{{.Balance}} ⭐</b></div>
-                <div class="text-muted">Ящик — {{.MailboxPrice}} ⭐ в месяц, каждый отдельно; списывается с баланса. Свой домен — бесплатно.</div>
+                <div class="text-muted">Ящик — {{.MailboxPrice}} ⭐ в месяц, каждый отдельно; списывается с баланса.{{if .ShortPrice}} Короткий адрес на {{with $.Service}}{{.Domain.Domain}}{{end}} (1–2 символа) — {{.ShortPrice}} ⭐ в месяц.{{end}} Свой домен — бесплатно.</div>
                 <a class="btn btn-sm btn-outline-primary ms-auto" href="{{.BotURL}}" target="_blank" rel="noopener">Пополнить в боте</a>
             </div>
         </div>

@@ -54,3 +54,14 @@ func TestNewPassword(t *testing.T) {
 		t.Fatal("two passwords are equal")
 	}
 }
+
+func TestCheckShortLogin(t *testing.T) {
+	for login, want := range map[string]string{
+		"a": "", "k7": "", "z": "", "7": ReasonInvalid, "a.": ReasonInvalid, "abc": ReasonInvalid,
+		"": ReasonInvalid, "mx": ReasonReserved, "a-": ReasonInvalid,
+	} {
+		if got := CheckShortLogin(login); got != want {
+			t.Errorf("CheckShortLogin(%q) = %q, want %q", login, got, want)
+		}
+	}
+}

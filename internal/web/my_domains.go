@@ -63,6 +63,7 @@ type MyDomainsData struct {
 	Service      *MyDomain // the service domain: the user's extra addresses on it
 	Balance      int
 	MailboxPrice int
+	ShortPrice   int // a 1–2 character address on the service domain; 0 — not sold
 	Billed       bool // the user pays for mailboxes (signed up through the bot)
 	MailHost     string
 	BotURL       string
@@ -154,6 +155,7 @@ func (s *Server) HandleMyDomainsPage(w http.ResponseWriter, r *http.Request) {
 	data.Billed = s.billed(user.ID)
 	if s.bot != nil {
 		data.MailboxPrice = s.bot.prices[db.FeatureMailbox]
+		data.ShortPrice = s.bot.prices[db.PriceShortAddress]
 		if sd, err := s.database.GetDomainByName(s.bot.domain); err == nil && sd != nil {
 			data.Service = &MyDomain{Domain: sd, Mailboxes: s.myMailboxes(user, sd.ID, subs)}
 		}
@@ -350,15 +352,20 @@ func (s *Server) HandleMyAddMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	local := strings.ToLower(strings.TrimSpace(r.FormValue("local_part")))
+	short := false
 	if service {
 		local = signup.NormalizeLogin(local)
-		switch signup.CheckLogin(local) {
+		reason := signup.CheckLogin(local)
+		if reason == signup.ReasonInvalid && len(local) <= signup.MaxShortLoginLen {
+			reason, short = signup.CheckShortLogin(local), true
+		}
+		switch reason {
 		case "":
 		case signup.ReasonReserved:
 			respondError(w, http.StatusBadRequest, "Этот адрес зарезервирован: служебные имена и названия организаций не выдаются")
 			return
 		default:
-			respondError(w, http.StatusBadRequest, "Адрес: 3–32 символа, латиница, цифры, точка, дефис, подчёркивание; начинается с буквы")
+			respondError(w, http.StatusBadRequest, "Адрес: 3–32 символа (или короткий, 1–2 символа — платно), латиница, цифры, точка, дефис, подчёркивание; начинается с буквы")
 			return
 		}
 		if taken, err := s.database.LoginTaken(local, d.Domain, d.ID); err != nil || taken {
@@ -381,8 +388,16 @@ func (s *Server) HandleMyAddMailbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		price = s.bot.prices[db.FeatureMailbox]
+		what := "ящик"
+		if short {
+			price, what = s.bot.prices[db.PriceShortAddress], "короткий адрес"
+			if price <= 0 {
+				respondError(w, http.StatusBadRequest, "Адрес: 3–32 символа — короткие адреса сейчас не продаются")
+				return
+			}
+		}
 		if b, err := s.database.Balance(user.ID); err != nil || b < price {
-			respondError(w, http.StatusPaymentRequired, fmt.Sprintf("На балансе не хватает звёзд: ящик стоит %d ⭐ в месяц. Пополните баланс в боте.", price))
+			respondError(w, http.StatusPaymentRequired, fmt.Sprintf("На балансе не хватает звёзд: %s стоит %d ⭐ в месяц. Пополните баланс в боте.", what, price))
 			return
 		}
 	}

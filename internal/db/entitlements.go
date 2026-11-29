@@ -13,6 +13,10 @@ const (
 	FeatureExtraStorage     = "extra_storage"     // +10 GB to the user's space
 	FeatureSendLimits       = "send_limits"       // raised daily sending limits
 	FeatureMailbox          = "mailbox"           // one more mailbox (per mailbox)
+	// PriceShortAddress is the bot_api.prices key of a mailbox with a short
+	// (1–2 character) address on the service domain; it is a FeatureMailbox
+	// subscription at this price.
+	PriceShortAddress = "short_address"
 )
 
 // ExtraStorageMB is what FeatureExtraStorage adds to the free quota.

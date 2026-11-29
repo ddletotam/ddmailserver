@@ -62,6 +62,8 @@ func (b *bot) showBalance(ctx context.Context, chat int64, from tgUser) {
 		switch {
 		case f.Code == "mailing_list":
 			sb.WriteString("Создаётся в кабинете: https://mail.lunlun.email/lists\n")
+		case f.Code == "short_address":
+			sb.WriteString("Создаётся в кабинете: https://mail.lunlun.email/domains — раздел «Адреса на lunlun.email».\n")
 		case f.Code == "mailbox":
 			sb.WriteString("Создаётся в кабинете: https://mail.lunlun.email/domains — там же свои домены (бесплатно).\n")
 		case f.Status == "active" && f.Working:
