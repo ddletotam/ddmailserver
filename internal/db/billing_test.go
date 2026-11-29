@@ -225,3 +225,19 @@ func TestOldSubscriptionEndingKeepsRepaidMailbox(t *testing.T) {
 		t.Fatal("paid mailbox switched off by the old subscription ending")
 	}
 }
+
+func TestExternalAccountsPaid(t *testing.T) {
+	d, _, uid := billingEnv(t)
+	if ok, err := d.ExternalAccountsPaid(uid); err != nil || ok {
+		t.Fatalf("unpaid: %v %v", ok, err)
+	}
+	if _, err := d.AddTopUp(uid, 50, fmt.Sprintf("e%d", uid)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.EnableFeature(uid, FeatureExternalAccounts, 0, 50); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.ExternalAccountsPaid(uid); err != nil || !ok {
+		t.Fatalf("paid: %v %v", ok, err)
+	}
+}

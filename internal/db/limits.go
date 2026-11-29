@@ -283,9 +283,15 @@ func checkSendLimit(q querier, msg *models.OutboxMessage) error {
 	if err != nil || limit == 0 {
 		return err
 	}
+	// Per owner with its separate-login mailboxes: per mailbox, each extra
+	// mailbox was another hour's worth.
+	owner, err := billingOwner(q, userID)
+	if err != nil {
+		return err
+	}
 	var n int64
-	if err := q.QueryRow(`SELECT COUNT(*) FROM outbox_messages WHERE user_id = $1 AND created_at > $2`,
-		userID, timeutil.Now()-3600*1000).Scan(&n); err != nil {
+	if err := q.QueryRow(`SELECT COUNT(*) FROM outbox_messages WHERE user_id IN `+ownedUsers+` AND created_at > $2`,
+		owner, timeutil.Now()-3600*1000).Scan(&n); err != nil {
 		return fmt.Errorf("count sent: %w", err)
 	}
 	if n >= limit {
@@ -426,4 +432,18 @@ func (db *DB) NotifyOutgoingSpam(userID int64, subject, why string) {
 	_ = db.QueryRow(`SELECT username FROM users WHERE id = $1`, owner).Scan(&login)
 	notifyAdmins(db, fmt.Sprintf("outgoing_spam:%d", owner), fmt.Sprintf(
 		"Задержано как спам письмо %s (id %d): «%s» — %s", login, owner, subject, why), 3600*1000)
+}
+
+// ExternalAccountsPaid: userID may use its connected mailboxes — a user of
+// the server, or a sign-up service user with «Другие ящики» working.
+func (db *DB) ExternalAccountsPaid(userID int64) (bool, error) {
+	owner, err := billingOwner(db, userID)
+	if err != nil {
+		return false, err
+	}
+	since, err := freeTierSince(db, owner)
+	if err != nil || since == 0 {
+		return err == nil, err
+	}
+	return hasEntitlement(db, owner, FeatureExternalAccounts)
 }

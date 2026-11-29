@@ -618,8 +618,13 @@ func (s *Scheduler) scheduleSMTPSend() {
 			if len(s.outbound) > 0 {
 				class, err := s.database.OutboundClass(msg.UserID)
 				if err != nil {
-					log.Printf("outbound class of user %d: %v — default route", msg.UserID, err)
-				} else if r, ok := s.outbound[class]; ok {
+					// Unknown class: wait for the next cycle rather than send a
+					// possibly free user's mail from the cleaner default IP.
+					log.Printf("outbound class of user %d: %v — message %d waits", msg.UserID, err, msg.ID)
+					deferred++
+					continue
+				}
+				if r, ok := s.outbound[class]; ok {
 					direct.SetOutboundRoute(r.IP, r.Helo)
 				}
 			}
@@ -631,6 +636,19 @@ func (s *Scheduler) scheduleSMTPSend() {
 			direct.SetSpamCheck(s.outgoingSpam)
 			sendTask = direct
 		} else {
+			// A sign-up service user's connected mailboxes send only while
+			// «Другие ящики» is paid, as they sync.
+			if paid, err := s.database.ExternalAccountsPaid(msg.UserID); err != nil {
+				deferred++
+				continue
+			} else if !paid {
+				const why = "Отправка через другой ящик — платная возможность «Другие ящики»; продлите её в боте"
+				if err := s.database.UpdateOutboxMessageStatus(msg.ID, "failed", why); err != nil {
+					log.Printf("Failed to mark message %d as failed: %v", msg.ID, err)
+				}
+				tracker.Record(msg, outbox.Delivery{Status: outbox.StatusFailed, Reason: outbox.ReasonOther})
+				continue
+			}
 			// Relay through external SMTP account
 			account, err := s.database.GetAccountByID(msg.AccountID)
 			if err != nil {

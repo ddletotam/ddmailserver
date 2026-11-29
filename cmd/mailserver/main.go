@@ -321,6 +321,10 @@ func main() {
 				log.Printf("WARNING: outbound.%s: need ip and helo — class uses the default route", class)
 				continue
 			}
+			if !localAddress(ip) {
+				log.Printf("WARNING: outbound.%s: %s is not on any interface — class uses the default route", class, ip)
+				continue
+			}
 			routes[class] = worker.OutboundRoute{IP: ip, Helo: r.Helo}
 			log.Printf("Outbound: %s senders deliver from %s as %s", class, ip, r.Helo)
 		}
@@ -701,4 +705,19 @@ func newPushDispatcher(cfg config.PushConfig, database *db.DB, hub *notify.Hub) 
 	d := push.NewDispatcher(database, push.DefaultWindow, senders...)
 	d.Attach(hub)
 	return d
+}
+
+// localAddress: ip is assigned to one of this host's interfaces — mail can
+// leave from it.
+func localAddress(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
