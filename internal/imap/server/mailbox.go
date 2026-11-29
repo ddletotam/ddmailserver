@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -418,8 +419,26 @@ func (m *Mailbox) CreateMessage(flags []string, date time.Time, body imap.Litera
 		log.Printf("CreateMessage: failed to read body: %v", err)
 		return fmt.Errorf("failed to read message body: %w", err)
 	}
+	if err := m.checkSpace(); err != nil {
+		return err
+	}
 	_, _, err = m.storeAppended(flags, date, data)
 	return err
+}
+
+// errOverQuota answers APPEND into a full space (RFC 9208 OVERQUOTA).
+var errOverQuota = errors.New("[OVERQUOTA] Место закончилось: освободите его или подключите «+10 ГБ» в боте")
+
+// checkSpace refuses APPEND when the sign-up service's space of the user is
+// full: uploading through IMAP is the same mail as receiving it.
+func (m *Mailbox) checkSpace() error {
+	if m.database == nil || m.user == nil {
+		return nil
+	}
+	if full, err := m.database.FreeTierOverQuota(m.user.userID); err == nil && full {
+		return errOverQuota
+	}
+	return nil
 }
 
 // storeAppended persists a message handed to us by APPEND — a client saving
@@ -646,6 +665,9 @@ func (m *Mailbox) CreateMessageUID(flags []string, date time.Time, body imap.Lit
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to read message body: %w", err)
+	}
+	if err := m.checkSpace(); err != nil {
+		return 0, 0, err
 	}
 	uid, _, err := m.storeAppended(flags, date, data)
 	if err != nil {

@@ -249,3 +249,20 @@ func TestDeliverStoreFailureIsFailed(t *testing.T) {
 		t.Fatalf("got %v %v; want Failed with error", results[0], errs[0])
 	}
 }
+
+// fullStore: user 21's space is full.
+type fullStore struct{ *fakeStore }
+
+func (fullStore) FreeTierOverQuota(userID int64) (bool, error) { return userID == 21, nil }
+
+func TestLookupRefusesFullSpace(t *testing.T) {
+	dir := fullStore{newFakeStore()}
+	if _, err := Lookup(dir, "bob@ours.test"); err != nil {
+		t.Fatalf("bob: %v", err)
+	}
+	_, err := Lookup(dir, "carol@ours.test")
+	var reject *RejectError
+	if !errors.As(err, &reject) || reject.Code != 552 {
+		t.Fatalf("carol, space full: %v", err)
+	}
+}

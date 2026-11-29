@@ -116,6 +116,14 @@ func Lookup(dir Directory, email string) (*Recipient, error) {
 	if !mailbox.Enabled {
 		return nil, &RejectError{Code: 550, Enhanced: [3]int{5, 2, 1}, Message: "Mailbox disabled"}
 	}
+	// The sign-up service's space (1 GB free, docs/lunlun-bot-plan.md): a full
+	// one takes no mail on any path — from outside, from our own users, from
+	// lists — not only at the MX.
+	if q, ok := dir.(interface{ FreeTierOverQuota(int64) (bool, error) }); ok {
+		if full, err := q.FreeTierOverQuota(mailbox.StoreUserID()); err == nil && full {
+			return nil, &RejectError{Code: 552, Enhanced: [3]int{5, 2, 2}, Message: "Mailbox full"}
+		}
+	}
 
 	return &Recipient{
 		Email:     localPart + "@" + domainName,
