@@ -140,6 +140,31 @@ def privacy_body():
     return m.group(1).strip()
 
 
+A_TAG_RE = re.compile(r'<a\b[^>]*>', re.I)
+HREF_RE = re.compile(r'\bhref="([^"]*)"', re.I)
+
+
+def external_blank(page, site_url):
+    """Любая ссылка не на сам сайт (бот, магазины, GitHub, кабинет почты)
+    открывается в новой вкладке — правило владельца 2026-11-29."""
+    site = site_url.rstrip("/")
+
+    def fix(m):
+        tag = m.group(0)
+        h = HREF_RE.search(tag)
+        if not h:
+            return tag
+        href = h.group(1)
+        if not re.match(r"https?://", href, re.I) or href == site or href.startswith(site + "/"):
+            return tag
+        if re.search(r'\btarget=', tag, re.I):
+            return tag
+        rel = "" if re.search(r'\brel=', tag, re.I) else ' rel="noopener"'
+        return tag[:-1] + ' target="_blank"' + rel + ">"
+
+    return A_TAG_RE.sub(fix, page)
+
+
 def build(out):
     cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
     snip = snippets(cfg)
@@ -174,6 +199,7 @@ def build(out):
         page = page.replace("{{page_description}}", html.escape(meta["description"]))
         page = page.replace("{{canonical}}", cfg["site_url"].rstrip("/") + "/" + ("" if rel == "index.html" else rel))
         page = render(page, cfg, snip, root)
+        page = external_blank(page, cfg["site_url"])
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(page, encoding="utf-8")
