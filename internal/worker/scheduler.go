@@ -87,7 +87,9 @@ type Scheduler struct {
 	// noticeDomain: notice letters come from noreply@ it; nil — off.
 	noticeDomain atomic.Pointer[string]
 	spaceLastRun time.Time
-	rblLastRun   time.Time
+	// inactiveLastRun: the daily sweep of inactive users (runInactiveSweep).
+	inactiveLastRun time.Time
+	rblLastRun      time.Time
 	// lists sends mailing-list letters; nil — lists are off. Set after the
 	// scheduler started (the bot API is configured later), hence atomic.
 	lists atomic.Pointer[lists.Sender]
@@ -457,6 +459,7 @@ func (s *Scheduler) scheduleAllAccounts() {
 	s.runBilling()
 	s.runBlacklistWatch()
 	s.runSpaceWatch()
+	s.runInactiveSweep()
 
 	// Prune the change journal (keep 30 days; advance low-watermark)
 	s.runJournalCompaction()

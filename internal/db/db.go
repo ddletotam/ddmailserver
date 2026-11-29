@@ -27,6 +27,8 @@ type DB struct {
 	keys *crypto.KeyCache
 	// filesBytes: bytes a user's files take in lunlun.io (SetFilesBytes).
 	filesBytes func(userID int64) int64
+	// act throttles TouchActive (inactive.go).
+	act activity
 }
 
 // Tx wraps a sql.Tx with encryption key for DB operations

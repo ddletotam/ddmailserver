@@ -390,6 +390,7 @@ func (s *Server) botLinkedAccount(w http.ResponseWriter, tg int64) (*db.Telegram
 	case a.Banned:
 		botError(w, http.StatusForbidden, "banned")
 	default:
+		s.database.TouchActive(a.UserID)
 		return a, true
 	}
 	return nil, false

@@ -42,6 +42,7 @@ func (db *DB) AuthenticateProtocol(username, secret string) (*models.User, error
 			if !active {
 				return nil, ErrInvalidCredentials
 			}
+			db.TouchActive(mb.ID)
 			return mb, nil
 		}
 	}
@@ -79,6 +80,7 @@ func (db *DB) AuthenticateProtocol(username, secret string) (*models.User, error
 			if user.Blocked() {
 				return nil, ErrInvalidCredentials
 			}
+			db.TouchActive(user.ID)
 			return user, nil
 		}
 	}
@@ -91,6 +93,7 @@ func (db *DB) AuthenticateProtocol(username, secret string) (*models.User, error
 	if user.Blocked() {
 		return nil, ErrInvalidCredentials
 	}
+	db.TouchActive(user.ID)
 	return user, nil
 }
 

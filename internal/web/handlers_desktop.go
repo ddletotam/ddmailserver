@@ -160,6 +160,7 @@ func (s *Server) DesktopAuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		s.database.TouchActive(user.ID)
 		ctx := r.Context()
 		ctx = setUserContext(ctx, user)
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -23,6 +23,7 @@ func (s *Server) SessionMiddleware(next http.Handler) http.Handler {
 				user, err := s.database.GetUserByID(claims.UserID)
 				// A blocked user's cookie stops working at once, not at expiry.
 				if err == nil && !user.Blocked() && !user.IsMailbox() {
+					s.database.TouchActive(user.ID)
 					// Add user to context
 					ctx := context.WithValue(r.Context(), userContextKey, user)
 					r = r.WithContext(ctx)

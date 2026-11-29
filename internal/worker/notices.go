@@ -117,3 +117,18 @@ func (s *Scheduler) runSpaceWatch() {
 		}
 	}()
 }
+
+// runInactiveSweep warns inactive users and frees their space, daily.
+func (s *Scheduler) runInactiveSweep() {
+	if time.Since(s.inactiveLastRun) < 24*time.Hour {
+		return
+	}
+	s.inactiveLastRun = time.Now()
+	go func() {
+		if n, err := s.database.SweepInactive(); err != nil {
+			log.Printf("Inactive sweep: %v", err)
+		} else if n > 0 {
+			log.Printf("Inactive sweep: space of %d user(s) freed", n)
+		}
+	}()
+}
