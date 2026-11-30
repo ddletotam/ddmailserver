@@ -1058,8 +1058,18 @@ func (s *Scheduler) SetBlacklistWatch(ips []string) { s.watchIPs.Store(&ips) }
 // in the background; a listing is reported to the administrators.
 func (s *Scheduler) runBlacklistWatch() {
 	p := s.watchIPs.Load()
-	// Every 6 hours: a delisted outgoing IP comes back into use that soon.
-	if p == nil || len(*p) == 0 || time.Since(s.rblLastRun) < 6*time.Hour {
+	// Every 6 hours; every 30 minutes while an outgoing route is listed, so a
+	// delisted address comes back into use soon after its removal.
+	every := 6 * time.Hour
+	if m := s.listedIPs.Load(); m != nil {
+		for ip := range *m {
+			if s.isOutbound(ip) {
+				every = 30 * time.Minute
+				break
+			}
+		}
+	}
+	if p == nil || len(*p) == 0 || time.Since(s.rblLastRun) < every {
 		return
 	}
 	s.rblLastRun = time.Now()
