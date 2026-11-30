@@ -13,6 +13,7 @@ const (
 	FeatureExtraStorage     = "extra_storage"     // +10 GB to the user's space
 	FeatureSendLimits       = "send_limits"       // raised daily sending limits
 	FeatureMailbox          = "mailbox"           // one more mailbox (per mailbox)
+	FeatureOrganizer        = "organizer"         // calendars, address books and tasks
 	// PriceShortAddress is the bot_api.prices key of a mailbox with a short
 	// (1–2 character) address on the service domain; it is a FeatureMailbox
 	// subscription at this price.

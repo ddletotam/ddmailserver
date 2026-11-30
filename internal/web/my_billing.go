@@ -38,6 +38,7 @@ type MyBillingData struct {
 
 var featureTitles = map[string]string{
 	db.FeatureExternalAccounts: "Другие ящики",
+	db.FeatureOrganizer:        "Органайзер",
 	db.FeatureExtraStorage:     "+10 ГБ",
 	db.FeatureSendLimits:       "Больше отправки",
 	db.FeatureMailbox:          "Ящик",

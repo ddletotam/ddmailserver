@@ -447,3 +447,18 @@ func (db *DB) ExternalAccountsPaid(userID int64) (bool, error) {
 	}
 	return hasEntitlement(db, owner, FeatureExternalAccounts)
 }
+
+// OrganizerPaid: userID may use calendars, address books and tasks — a user
+// of the server, or a sign-up service user with «Органайзер» working
+// (owner, 2026-11-30: the free tier is mail only).
+func (db *DB) OrganizerPaid(userID int64) (bool, error) {
+	owner, err := billingOwner(db, userID)
+	if err != nil {
+		return false, err
+	}
+	since, err := freeTierSince(db, owner)
+	if err != nil || since == 0 {
+		return err == nil, err
+	}
+	return hasEntitlement(db, owner, FeatureOrganizer)
+}

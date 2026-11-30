@@ -241,3 +241,19 @@ func TestExternalAccountsPaid(t *testing.T) {
 		t.Fatalf("paid: %v %v", ok, err)
 	}
 }
+
+func TestOrganizerPaid(t *testing.T) {
+	d, _, uid := billingEnv(t)
+	if ok, err := d.OrganizerPaid(uid); err != nil || ok {
+		t.Fatalf("unpaid: %v %v", ok, err)
+	}
+	if _, err := d.AddTopUp(uid, 50, fmt.Sprintf("o%d", uid)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.EnableFeature(uid, FeatureOrganizer, 0, 50); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.OrganizerPaid(uid); err != nil || !ok {
+		t.Fatalf("paid: %v %v", ok, err)
+	}
+}

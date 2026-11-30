@@ -68,6 +68,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	// Calendars, address books and tasks of the sign-up service are paid
+	// («Органайзер»). 403, not 401: the password is right, asking for it
+	// again would not help.
+	if paid, err := s.database.OrganizerPaid(user.ID); err == nil && !paid {
+		http.Error(w, "Календари, контакты и задачи — платная возможность «Органайзер»: подключите её в Telegram-боте (/balance).", http.StatusForbidden)
+		return
+	}
 
 	// Log request
 	log.Printf("CalDAV %s %s (user: %s)", r.Method, r.URL.Path, user.Username)

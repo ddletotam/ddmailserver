@@ -310,6 +310,11 @@ func (db *DB) GetAllEnabledCalendarSources() ([]*models.CalendarSource, error) {
 		       COALESCE(cs.default_alarm_enabled, false), COALESCE(cs.default_alarm_before, 15), COALESCE(cs.default_alarm_unit, 'minutes')
 		FROM calendar_sources cs
 		WHERE cs.sync_enabled = true AND cs.source_type IN ('caldav', 'ics_url')
+		  -- A sign-up service user's sources sync only while «Органайзер» is
+		  -- paid (docs/lunlun-bot-plan.md); expired — kept, not synced.
+		  AND (NOT EXISTS (SELECT 1 FROM telegram_links l WHERE l.user_id = cs.user_id)
+		       OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = cs.user_id
+		                  AND s.feature = 'organizer' AND ` + effective("(extract(epoch from now()) * 1000)::bigint") + `))
 		ORDER BY cs.last_sync ASC NULLS FIRST
 	`
 

@@ -84,6 +84,8 @@ type botFeature struct {
 var botFeatureCatalog = []botFeature{
 	{Code: db.FeatureExternalAccounts, Title: "Другие ящики",
 		Description: "Сервер забирает почту из других ящиков по IMAP и отправляет через их SMTP — почта всех адресов видна на всех устройствах."},
+	{Code: db.FeatureOrganizer, Title: "Органайзер",
+		Description: "Календари и задачи с напоминаниями, адресные книги, синхронизация с телефоном и компьютером (CalDAV, CardDAV), подключение календарей и контактов из других сервисов."},
 	{Code: db.FeatureExtraStorage, Title: "+10 ГБ",
 		Description: "Ящик 11 ГБ вместо 1 ГБ."},
 	{Code: db.FeatureMailbox, Title: "Ещё ящик",

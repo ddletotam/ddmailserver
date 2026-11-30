@@ -531,3 +531,43 @@ func TestShortAddressIsPaid(t *testing.T) {
 		t.Fatalf("short address without a price: %d", code)
 	}
 }
+
+func TestOrganizerIsPaid(t *testing.T) {
+	s, database, _ := newBotEnv(t)
+	tg := 7_200_000_000_000 + time.Now().UnixNano()%1_000_000_000
+	login := fmt.Sprintf("org%d", tg%100000)
+	if code, out := botCall(t, s, "POST", "/api/bot/v1/accounts", fmt.Sprintf(`{"tg_user_id":%d,"login":%q}`, tg, login)); code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM telegram_links WHERE tg_user_id = $1`, tg) })
+	u, _ := database.GetUserByUsername(login)
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	call := func(h http.HandlerFunc) int {
+		req := httptest.NewRequest("GET", "/x", nil)
+		req = req.WithContext(context.WithValue(req.Context(), userContextKey, u))
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		return rec.Code
+	}
+	if code := call(s.organizerAPI(ok)); code != http.StatusPaymentRequired {
+		t.Fatalf("unpaid API: %d", code)
+	}
+	if code := call(s.organizerPage(ok)); code == http.StatusOK {
+		// the paywall page renders with 200 too — make sure it is not the handler
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/x", nil).WithContext(context.WithValue(context.Background(), userContextKey, u))
+		s.organizerPage(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(299) })(rec, req)
+		if rec.Code == 299 {
+			t.Fatal("unpaid page reached the handler")
+		}
+	}
+	if _, err := database.AddTopUp(u.ID, 50, fmt.Sprintf("org%d", tg)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.EnableFeature(u.ID, db.FeatureOrganizer, 0, 50); err != nil {
+		t.Fatal(err)
+	}
+	if code := call(s.organizerAPI(ok)); code != http.StatusOK {
+		t.Fatalf("paid API: %d", code)
+	}
+}

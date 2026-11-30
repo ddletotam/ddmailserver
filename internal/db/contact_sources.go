@@ -296,8 +296,13 @@ func (db *DB) GetAllEnabledContactSources() ([]*models.ContactSource, error) {
 		       COALESCE(auth_type, 'password'), COALESCE(oauth_access_token, ''), COALESCE(oauth_refresh_token, ''), oauth_token_expiry,
 		       sync_enabled, sync_interval, last_sync, COALESCE(last_error, ''),
 		       created_at, updated_at
-		FROM contact_sources
+		FROM contact_sources cs
 		WHERE sync_enabled = true AND source_type != 'local'
+		  -- A sign-up service user's sources sync only while «Органайзер» is
+		  -- paid (docs/lunlun-bot-plan.md); expired — kept, not synced.
+		  AND (NOT EXISTS (SELECT 1 FROM telegram_links l WHERE l.user_id = cs.user_id)
+		       OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = cs.user_id
+		                  AND s.feature = 'organizer' AND ` + effective("(extract(epoch from now()) * 1000)::bigint") + `))
 		ORDER BY last_sync ASC NULLS FIRST
 	`
 

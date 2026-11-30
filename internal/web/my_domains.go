@@ -63,7 +63,7 @@ type MyDomainsData struct {
 	Service      *MyDomain // the service domain: the user's extra addresses on it
 	Balance      int
 	MailboxPrice int
-	ShortPrice   int // a 1–2 character address on the service domain; 0 — not sold
+	ShortPrice   int  // a 1–2 character address on the service domain; 0 — not sold
 	Billed       bool // the user pays for mailboxes (signed up through the bot)
 	MailHost     string
 	BotURL       string
