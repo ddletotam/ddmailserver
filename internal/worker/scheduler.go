@@ -84,6 +84,10 @@ type Scheduler struct {
 	// watchIPs: outgoing IPs checked against blacklists daily
 	// (SetBlacklistWatch); rblLastRun — when.
 	watchIPs atomic.Pointer[[]string]
+	// listedIPs: outgoing IPs found in a blacklist at the last check — mail
+	// does not leave from them (falls back to the default route) until a
+	// later check finds them clean.
+	listedIPs atomic.Pointer[map[string]bool]
 	// noticeDomain: notice letters come from noreply@ it; nil — off.
 	noticeDomain atomic.Pointer[string]
 	spaceLastRun time.Time
@@ -109,12 +113,12 @@ func (s *Scheduler) EnableLists(baseURL, botName string) {
 }
 
 func (s *Scheduler) listRoute(owner int64) (net.IP, string) {
-	if r, ok := s.outbound[OutboundList]; ok {
+	if r, ok := s.outbound[OutboundList]; ok && !s.ipListed(r.IP) {
 		return r.IP, r.Helo
 	}
 	if len(s.outbound) > 0 {
 		if class, err := s.database.OutboundClass(owner); err == nil {
-			if r, ok := s.outbound[class]; ok {
+			if r, ok := s.outbound[class]; ok && !s.ipListed(r.IP) {
 				return r.IP, r.Helo
 			}
 		}
@@ -632,7 +636,7 @@ func (s *Scheduler) scheduleSMTPSend() {
 					deferred++
 					continue
 				}
-				if r, ok := s.outbound[class]; ok {
+				if r, ok := s.outbound[class]; ok && !s.ipListed(r.IP) {
 					direct.SetOutboundRoute(r.IP, r.Helo)
 				}
 			}
@@ -1054,7 +1058,8 @@ func (s *Scheduler) SetBlacklistWatch(ips []string) { s.watchIPs.Store(&ips) }
 // in the background; a listing is reported to the administrators.
 func (s *Scheduler) runBlacklistWatch() {
 	p := s.watchIPs.Load()
-	if p == nil || len(*p) == 0 || time.Since(s.rblLastRun) < 24*time.Hour {
+	// Every 6 hours: a delisted outgoing IP comes back into use that soon.
+	if p == nil || len(*p) == 0 || time.Since(s.rblLastRun) < 6*time.Hour {
 		return
 	}
 	s.rblLastRun = time.Now()
@@ -1063,6 +1068,7 @@ func (s *Scheduler) runBlacklistWatch() {
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
 		defer cancel()
 		listed, checked := 0, 0
+		found := map[string]bool{}
 		for _, ip := range ips {
 			for _, list := range rblwatch.Lists() {
 				hit, code, err := rblwatch.Check(ctx, ip, list)
@@ -1073,12 +1079,35 @@ func (s *Scheduler) runBlacklistWatch() {
 				checked++
 				if hit {
 					listed++
-					s.database.NotifyAdmins("rbl:"+ip+":"+list, fmt.Sprintf(
-						"IP %s в чёрном списке %s (ответ %s). Письма с него будут отклонять или класть в спам — "+
-							"выясните причину и запросите удаление на сайте списка.", ip, list, code), 24*3600*1000)
+					found[ip] = true
+					s.database.NotifyAdmins("rbl:"+ip+":"+list, rblwatch.Explain(ip, list, code, s.isOutbound(ip)), 24*3600*1000)
 				}
 			}
 		}
-		log.Printf("Blacklists: %d checks, %d listings", checked, listed)
+		s.listedIPs.Store(&found)
+		log.Printf("Blacklists: %d checks, %d listings %v", checked, listed, found)
 	}()
+}
+
+// ipListed: ip was in a blacklist at the last check. Before the first
+// check finishes (a minute after start) every outgoing IP counts as listed:
+// a fresh address may sit in Spamhaus PBL, as .48–.50 did on 2026-11-30. With
+// no watch configured there is nothing to wait for.
+func (s *Scheduler) ipListed(ip net.IP) bool {
+	m := s.listedIPs.Load()
+	if m == nil {
+		w := s.watchIPs.Load()
+		return w != nil && len(*w) > 0
+	}
+	return (*m)[ip.String()]
+}
+
+// isOutbound: ip is one of the configured outgoing routes.
+func (s *Scheduler) isOutbound(ip string) bool {
+	for _, r := range s.outbound {
+		if r.IP.String() == ip {
+			return true
+		}
+	}
+	return false
 }
