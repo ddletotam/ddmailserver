@@ -37,9 +37,9 @@ extension SessionAPI {
         try await get("/tasks" + (includeCompleted ? "?include_completed=1" : ""), as: [TaskDTO].self)
     }
 
-    public func setTaskCompleted(id: Int64, completed: Bool) async throws {
+    public func setTaskCompleted(id: Int64, completed: Bool) async throws -> TaskCompletion {
         struct Body: Encodable { let completed: Bool }
-        try await send("POST", "/tasks/\(id)/completion", body: Body(completed: completed))
+        return try decode(TaskCompletion.self, from: try await send("POST", "/tasks/\(id)/completion", body: Body(completed: completed)))
     }
 
     /// Страница `/contacts` — столько строк сервер отдаёт за раз (больше он режет).

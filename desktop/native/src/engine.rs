@@ -1584,12 +1584,19 @@ pub fn spawn(
                 }
                 EngineCmd::SetTaskCompletion { task_id, completed, account_key } => {
                     let provider = route(&conns, &account_key).provider.clone();
-                    if let Err(e) = rt.block_on(provider.set_task_completion(task_id, completed)) {
-                        eprintln!("set_task_completion {task_id}: {e}");
-                        // Re-read rather than guess: the optimistic tick in the
-                        // UI is now wrong, and the server's answer is the only
-                        // one worth showing.
-                        on_result(EngineResult::Error(format!("Не удалось изменить задачу: {e}")));
+                    match rt.block_on(provider.set_task_completion(task_id, completed)) {
+                        // A recurring task ticked off is moved to its next
+                        // occurrence and stays to be done: the server answers
+                        // «not completed» — re-read the list for its new date.
+                        Ok(now) if now != completed => on_result(EngineResult::Done("tasks".into())),
+                        Ok(_) => {}
+                        Err(e) => {
+                            eprintln!("set_task_completion {task_id}: {e}");
+                            // Re-read rather than guess: the optimistic tick in the
+                            // UI is now wrong, and the server's answer is the only
+                            // one worth showing.
+                            on_result(EngineResult::Error(format!("Не удалось изменить задачу: {e}")));
+                        }
                     }
                 }
                 EngineCmd::CreateContact { body, account_key } => {

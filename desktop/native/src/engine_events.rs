@@ -300,6 +300,15 @@ pub(crate) fn handle_engine_result(ui: &MainWindow, res: engine::EngineResult) {
                 });
                 return;
             }
+            if what == "tasks" {
+                // A recurring task came back with its next due date.
+                SHARED.with(|s| {
+                    if let Some(sh) = s.borrow().as_ref() {
+                        crate::tasks::fetch_tasks(ui, sh);
+                    }
+                });
+                return;
+            }
             if what == "contact" {
                 // Address-book mutation → refresh the current view/search.
                 let q = ui.get_contacts_query().to_string();

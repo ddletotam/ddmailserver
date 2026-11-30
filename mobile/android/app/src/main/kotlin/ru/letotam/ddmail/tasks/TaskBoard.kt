@@ -97,7 +97,10 @@ class TaskBoard(private val api: TaskApi, private val onDead: () -> Unit) {
         val done = !t.completed
         replace(t.id) { it.copy(completed = done) }
         try {
-            api.setTaskCompleted(t.id, done)
+            val r = api.setTaskCompleted(t.id, done)
+            // Повторяющаяся: сервер перенёс её на следующий срок — строка
+            // возвращается невыполненной, с новой датой.
+            if (r.advanced == true) replace(t.id) { it.copy(completed = false, due = r.due) }
         } catch (e: ApiException) {
             replace(t.id) { it.copy(completed = t.completed) }
             fail(e, "Не удалось сохранить")

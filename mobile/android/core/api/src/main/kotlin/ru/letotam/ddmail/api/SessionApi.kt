@@ -158,9 +158,11 @@ class SessionApi(
     override suspend fun tasks(includeCompleted: Boolean): List<TaskDto> =
         get("/tasks" + if (includeCompleted) "?include_completed=1" else "", ListSerializer(TaskDto.serializer()))
 
-    override suspend fun setTaskCompleted(id: Long, completed: Boolean) {
-        write("POST", "/tasks/$id/completion", JsonObject(mapOf("completed" to JsonPrimitive(completed))).toString())
-    }
+    override suspend fun setTaskCompleted(id: Long, completed: Boolean): TaskCompletion =
+        DdmailApi.json.decodeFromString(
+            TaskCompletion.serializer(),
+            write("POST", "/tasks/$id/completion", JsonObject(mapOf("completed" to JsonPrimitive(completed))).toString()),
+        )
 
     override suspend fun createTask(req: TaskCreateRequest): TaskDto =
         DdmailApi.json.decodeFromString(

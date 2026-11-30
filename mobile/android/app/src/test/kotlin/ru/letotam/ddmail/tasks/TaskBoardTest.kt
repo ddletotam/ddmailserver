@@ -12,6 +12,7 @@ import org.junit.Test
 import ru.letotam.ddmail.api.ApiException
 import ru.letotam.ddmail.api.CalendarDto
 import ru.letotam.ddmail.api.TaskApi
+import ru.letotam.ddmail.api.TaskCompletion
 import ru.letotam.ddmail.api.TaskCreateRequest
 import ru.letotam.ddmail.api.TaskDto
 import ru.letotam.ddmail.api.TaskPatchRequest
@@ -42,7 +43,11 @@ class TaskBoardTest {
         }
 
         override suspend fun tasks(includeCompleted: Boolean) = server.toList().also { step("tasks") }
-        override suspend fun setTaskCompleted(id: Long, completed: Boolean) = step("done $id $completed")
+        var completion = TaskCompletion()
+        override suspend fun setTaskCompleted(id: Long, completed: Boolean): TaskCompletion {
+            step("done $id $completed")
+            return completion
+        }
         override suspend fun calendars() = listOf(
             CalendarDto(10, "Напоминания", sourceType = "caldav", canWrite = true, components = listOf("VTODO")),
             CalendarDto(20, "Дом", sourceType = "caldav", canWrite = true, components = listOf("VEVENT")),
@@ -211,5 +216,16 @@ class TaskBoardTest {
         assertTrue(dead)
         assertNull(b.notice.value)
         assertFalse(b.tasks.value!!.first().completed)
+    }
+
+    @Test
+    fun recurringTaskComesBackWithTheNextDue() = runBlocking {
+        val api = FakeApi()
+        val b = board(api)
+        b.load(includeCompleted = false)
+        api.completion = TaskCompletion(completed = false, advanced = true, due = 1_797_638_400_000L)
+        b.toggle(b.tasks.value!![0])
+        assertFalse(b.tasks.value!![0].completed)
+        assertEquals(1_797_638_400_000L, b.tasks.value!![0].due)
     }
 }

@@ -113,7 +113,15 @@ public final class TaskBoard {
         let want = !t.completed
         replace(t.id) { $0.completed = want }
         do {
-            try await api.setTaskCompleted(id: t.id, completed: want)
+            let r = try await api.setTaskCompleted(id: t.id, completed: want)
+            // Повторяющаяся: сервер перенёс её на следующий срок — строка
+            // возвращается невыполненной, с новой датой.
+            if r.advanced == true {
+                replace(t.id) {
+                    $0.completed = false
+                    $0.due = r.due
+                }
+            }
         } catch {
             replace(t.id) { $0.completed = t.completed }
             fail(error, "Не удалось сохранить")

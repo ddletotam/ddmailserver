@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/ddletotam/ddmailserver/internal/caldav/importer"
 	"log"
 	"net/http"
 	"strconv"
@@ -205,8 +206,28 @@ func (a taskAPI) completion(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := timeutil.Now()
-	task.ICalData = caldavutil.SetTodoCompletion(task.ICalData, completed, now)
-	if completed {
+	// A recurring task ticked off moves to its next occurrence and stays to
+	// be done (caldavutil.AdvanceRecurringTodo); marking the series complete
+	// is how recurring tasks used to stop repeating.
+	advanced := false
+	if completed && task.RRule != "" {
+		if ical, _, ok := caldavutil.AdvanceRecurringTodo(task.ICalData); ok {
+			if evs, err := importer.ParseICS(ical); err == nil && len(evs) > 0 {
+				e := evs[0]
+				task.ICalData = ical
+				task.DTStart, task.DTStartTZ, task.AllDay = e.DTStart, e.DTStartTZ, e.AllDay
+				task.Due, task.DueTZ = e.Due, e.DueTZ
+				task.Status, task.CompletedAt, task.PercentComplete = "NEEDS-ACTION", nil, nil
+				advanced, completed = true, false
+			}
+		}
+	}
+	if !advanced {
+		task.ICalData = caldavutil.SetTodoCompletion(task.ICalData, completed, now)
+	}
+	if advanced {
+		// fields set above
+	} else if completed {
 		task.Status = "COMPLETED"
 		task.CompletedAt = &now
 		full := int16(100)
@@ -230,9 +251,17 @@ func (a taskAPI) completion(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("task completion: task %d (%s) → completed=%t", taskID, task.UID, completed)
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"id":        task.ID,
 		"completed": completed,
 		"status":    task.Status,
-	})
+	}
+	if advanced {
+		// The clients put the task back with its new date instead of
+		// crossing it out.
+		resp["advanced"] = true
+		resp["due"] = task.Due
+		resp["dtstart"] = task.DTStart
+	}
+	respondJSON(w, http.StatusOK, resp)
 }

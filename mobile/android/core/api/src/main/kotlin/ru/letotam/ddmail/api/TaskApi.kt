@@ -7,7 +7,11 @@ package ru.letotam.ddmail.api
  */
 interface TaskApi {
     suspend fun tasks(includeCompleted: Boolean): List<TaskDto>
-    suspend fun setTaskCompleted(id: Long, completed: Boolean)
+    /**
+     * Галочка. Повторяющуюся задачу сервер не закрывает, а переносит на
+     * следующий срок — тогда в ответе [TaskCompletion.advanced] и новый срок.
+     */
+    suspend fun setTaskCompleted(id: Long, completed: Boolean): TaskCompletion
 
     /** Коллекции пользователя; списки задач — с [CalendarDto.acceptsTasks]. */
     suspend fun calendars(): List<CalendarDto>
@@ -17,3 +21,12 @@ interface TaskApi {
     suspend fun patchTask(id: Long, req: TaskPatchRequest): TaskDto
     suspend fun deleteTask(id: Long)
 }
+
+/** Ответ на галочку (POST /tasks/{id}/completion). */
+@kotlinx.serialization.Serializable
+data class TaskCompletion(
+    val completed: Boolean? = null,
+    /** Повторяющаяся задача перенесена на следующий срок и осталась к выполнению. */
+    val advanced: Boolean? = null,
+    val due: Long? = null,
+)

@@ -53,7 +53,11 @@ final class FakeTaskAPI: TaskAPI, @unchecked Sendable {
         return server
     }
 
-    func setTaskCompleted(id: Int64, completed: Bool) async throws { try await step("done \(id) \(completed)") }
+    var completion = TaskCompletion()
+    func setTaskCompleted(id: Int64, completed: Bool) async throws -> TaskCompletion {
+        try await step("done \(id) \(completed)")
+        return completion
+    }
 
     func calendars() async throws -> [CalendarDTO] {
         try await step("calendars")
@@ -247,5 +251,15 @@ struct TaskBoardTests {
         #expect(dead.on)
         #expect(b.notice == nil)
         #expect(b.tasks[0].completed == false)
+    }
+
+    @Test func recurringTaskComesBackWithTheNextDue() async {
+        let api = FakeTaskAPI()
+        let b = TaskBoard(api: api) {}
+        await b.load(includeCompleted: false)
+        api.completion = TaskCompletion(completed: false, advanced: true, due: 1_797_638_400_000)
+        await b.toggle(b.tasks[0])
+        #expect(b.tasks[0].completed == false)
+        #expect(b.tasks[0].due == 1_797_638_400_000)
     }
 }

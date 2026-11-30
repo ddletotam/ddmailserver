@@ -465,3 +465,29 @@ func TestTaskWriteRequiresUser(t *testing.T) {
 		}
 	}
 }
+
+// A recurring task ticked off moves to its next occurrence and stays to be
+// done; the series is not completed (recurring tasks «stopped repeating»).
+func TestTaskCompletionAdvancesRecurring(t *testing.T) {
+	store := taskFixtures()
+	ical := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:office\r\nDTSTART;VALUE=DATE:20261119\r\nDUE;VALUE=DATE:20261119\r\n" +
+		"RRULE:FREQ=MONTHLY\r\nSTATUS:NEEDS-ACTION\r\nSUMMARY:за офис\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+	task := &models.CalendarEvent{CalendarID: 1, UID: "office", Component: models.ComponentTodo, Summary: "за офис",
+		ICalData: ical, RRule: "FREQ=MONTHLY", Status: "NEEDS-ACTION"}
+	if err := store.CreateCalendarEvent(task); err != nil {
+		t.Fatal(err)
+	}
+	rec := taskCall(t, store, "POST", fmt.Sprintf("/api/desktop/v1/tasks/%d/completion", task.ID), `{"completed":true}`)
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	got := store.event(task.ID)
+	if rec.Code != http.StatusOK || resp["advanced"] != true || resp["completed"] != false || got.IsCompleted() {
+		t.Fatalf("ответ %d %s, выполнена %v", rec.Code, rec.Body, got.IsCompleted())
+	}
+	if !strings.Contains(got.ICalData, "DUE;VALUE=DATE:20261219") || got.Due == nil {
+		t.Fatalf("срок не сдвинулся:\n%s", got.ICalData)
+	}
+	if store.queue[task.ID].op != "update" {
+		t.Errorf("очередь %+v", store.queue[task.ID])
+	}
+}
