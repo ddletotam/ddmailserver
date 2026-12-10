@@ -56,7 +56,16 @@ func (s *Server) HandleDesktopLogin(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
-	if !VerifyPassword(user.PasswordHash, req.Password) {
+	if user.FromDirectory() && user.DirBlocked {
+		s.authLimiter.Failure(ip, req.Username, req.Password)
+		respondError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if err := s.database.CheckUserPassword(user, req.Password); err != nil {
+		if errors.Is(err, db.ErrDirectoryUnavailable) {
+			respondError(w, http.StatusServiceUnavailable, directoryUnavailableMsg)
+			return
+		}
 		s.authLimiter.Failure(ip, req.Username, req.Password)
 		respondError(w, http.StatusUnauthorized, "invalid credentials")
 		return

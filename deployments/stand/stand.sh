@@ -10,6 +10,8 @@
 #   ./stand.sh down    — остановить контейнеры (данные сохраняются)
 #   ./stand.sh reset   — остановить и удалить данные стенда
 #
+# Каталоги организаций (Samba AD, OpenLDAP) — отдельно: ./directories.sh up
+#
 # Веб: http://127.0.0.1:18080  IMAP: 11143  SMTP: 11587  MX: 12525  БД: 127.0.0.1:55432
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

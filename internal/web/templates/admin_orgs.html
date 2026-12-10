@@ -24,6 +24,7 @@
             <div class="card-header d-flex justify-content-between">
                 <h3 class="card-title">{{.Name}}</h3>
                 <div class="btn-list">
+                    <a class="btn btn-sm btn-outline-primary" href="/admin/organizations/{{.ID}}/directory">Каталог (AD/LDAP)</a>
                     <button class="btn btn-sm btn-outline-secondary" data-rename="{{.ID}}" data-name="{{.Name}}">Переименовать</button>
                     <button class="btn btn-sm btn-outline-danger" data-act="DELETE" data-url="/api/admin/organizations/{{.ID}}" data-confirm="Удалить организацию {{.Name}} вместе с её администраторами?"><i class="ti ti-trash"></i></button>
                 </div>

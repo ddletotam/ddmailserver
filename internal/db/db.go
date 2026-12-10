@@ -21,6 +21,10 @@ type Queryable interface {
 
 type DB struct {
 	*sql.DB
+	// dirPassword checks the password of a member of staff against their
+	// organization's directory (SetDirectoryPasswordCheck); nil — no
+	// directory support, such users cannot sign in.
+	dirPassword   DirectoryPasswordCheck
 	encryptionKey string
 	// keys remembers derived keys of stored secrets (see crypto.KeyCache);
 	// nil — every decryption derives its key anew.

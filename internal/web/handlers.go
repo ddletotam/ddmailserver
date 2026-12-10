@@ -247,8 +247,18 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify password
-	if !VerifyPassword(user.PasswordHash, req.Password) {
+	// Verify password: the stored hash, or the organization's directory for
+	// a member of staff. Refused staff do not reach the directory.
+	if user.FromDirectory() && user.DirBlocked {
+		s.authLimiter.Failure(ip, req.Username, req.Password)
+		respondHTMXError(w, r, http.StatusUnauthorized, "Invalid username or password")
+		return
+	}
+	if err := s.database.CheckUserPassword(user, req.Password); err != nil {
+		if errors.Is(err, db.ErrDirectoryUnavailable) {
+			respondHTMXError(w, r, http.StatusServiceUnavailable, directoryUnavailableMsg)
+			return
+		}
 		s.authLimiter.Failure(ip, req.Username, req.Password)
 		respondHTMXError(w, r, http.StatusUnauthorized, "Invalid username or password")
 		return
@@ -258,7 +268,7 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Banned users get the same generic error as wrong password — exposing
 	// "you're banned" leaks user state to anyone with the password. A mailbox
 	// account (migration 063) has no web sign-in at all.
-	if user.IsBanned() || user.IsMailbox() {
+	if user.IsBanned() || user.DirBlocked || user.IsMailbox() {
 		log.Printf("Login refused for banned user: %s", user.Username)
 		respondHTMXError(w, r, http.StatusUnauthorized, "Invalid username or password")
 		return
@@ -629,6 +639,12 @@ func (s *Server) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Verify current password. A stolen session must not become a free
 	// password-guessing oracle, so this goes through the limiter too.
 	ip := s.clientIP.FromRequest(r)
+	if user.FromDirectory() {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`<div class="error-message">Пароль меняется в каталоге организации (Active Directory / LDAP)</div>`))
+		return
+	}
 	if !s.authLimiter.Allow(ip, user.Username) || !VerifyPassword(user.PasswordHash, req.CurrentPassword) {
 		s.authLimiter.Failure(ip, user.Username, req.CurrentPassword)
 		w.Header().Set("Content-Type", "text/html")

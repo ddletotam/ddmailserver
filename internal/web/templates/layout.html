@@ -56,6 +56,16 @@
                                 <span class="nav-link-title">{{if .User.IsOrgAdmin}}Организация{{else}}{{t "nav.domains"}}{{end}}</span>
                             </a>
                         </li>
+                        {{if .User.IsOrgAdmin}}
+                        <li class="nav-item">
+                            <a class="nav-link" href="/admin/organizations/{{.User.AdminOrgID}}/directory">
+                                <span class="nav-link-icon d-md-none d-lg-inline-block">
+                                    <i class="ti ti-address-book"></i>
+                                </span>
+                                <span class="nav-link-title">Каталог</span>
+                            </a>
+                        </li>
+                        {{end}}
                         <li class="nav-item mt-auto">
                             <a class="nav-link text-muted" href="/logout">
                                 <span class="nav-link-icon d-md-none d-lg-inline-block">

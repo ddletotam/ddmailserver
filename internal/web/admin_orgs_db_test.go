@@ -333,3 +333,44 @@ func TestAdminPagesRender(t *testing.T) {
 		t.Errorf("org admin on /admin: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
+
+// Страница каталога: своя организация — да, чужая — нет; пароль служебной
+// учётки на страницу не попадает, пустое поле при сохранении его не стирает.
+func TestDirectoryPage(t *testing.T) {
+	e := newOrgEnv(t)
+	s := e.srv
+	org := map[string]string{"org": fmt.Sprint(e.orgA.ID)}
+	form := url.Values{"kind": {"ad"}, "urls": {"ldaps://dc1.example.com"}, "bind_dn": {"CN=svc"},
+		"bind_password": {"Secret-Bind-Pw"}, "base_dn": {"DC=example,DC=com"}, "user_filter": {"(mail=*)"},
+		"lockout_threshold": {"5"}, "lockout_window_minutes": {"30"}, "sync_interval_minutes": {"15"}, "enabled": {"on"}}
+	if code, body := e.call(e.adminA, s.HandleAdminSaveDirectory, "POST", form, org); code != http.StatusOK {
+		t.Fatalf("save: %d %v", code, body)
+	}
+	form.Set("bind_password", "")
+	if code, _ := e.call(e.adminA, s.HandleAdminSaveDirectory, "POST", form, org); code != http.StatusOK {
+		t.Fatalf("save again: %d", code)
+	}
+	if d, err := e.db.GetOrgDirectory(e.orgA.ID); err != nil || d.BindPassword != "Secret-Bind-Pw" {
+		t.Fatalf("stored password: %v %v", d, err)
+	}
+	form.Set("urls", "ldap://dc1.example.com")
+	if code, _ := e.call(e.adminA, s.HandleAdminSaveDirectory, "POST", form, org); code != http.StatusBadRequest {
+		t.Errorf("plain ldap saved: %d", code)
+	}
+	if code, _ := e.call(e.adminB, s.HandleAdminSaveDirectory, "POST", form, org); code != http.StatusNotFound {
+		t.Errorf("other org's admin saves: %d", code)
+	}
+
+	r := mux.SetURLVars(withUser(httptest.NewRequest("GET", "/admin/organizations/x/directory", nil), e.adminA), org)
+	w := httptest.NewRecorder()
+	s.HandleAdminDirectoryPage(w, r)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "Secret-Bind-Pw") || !strings.Contains(w.Body.String(), "ldaps://dc1.example.com") {
+		t.Errorf("directory page: %d, leaks password=%v", w.Code, strings.Contains(w.Body.String(), "Secret-Bind-Pw"))
+	}
+	r = mux.SetURLVars(withUser(httptest.NewRequest("GET", "/admin/organizations/x/directory", nil), e.adminB), org)
+	w = httptest.NewRecorder()
+	s.HandleAdminDirectoryPage(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Errorf("other org's directory page: %d", w.Code)
+	}
+}

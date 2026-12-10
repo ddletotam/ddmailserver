@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"github.com/ddletotam/ddmailserver/internal/directory"
 	"io/fs"
 	"log"
 	"net"
@@ -82,6 +83,9 @@ type Server struct {
 	// registrationDisabled turns off self-service sign-up (POST /api/register
 	// and the tab on the login page). See SetRegistrationEnabled.
 	registrationDisabled bool
+	// directory: organizations' AD/LDAP (internal/directory); nil — none.
+	directory *directory.Service
+
 	// adminNetworks: /admin and /api/admin only from these networks (empty — any).
 	adminNetworks []*net.IPNet
 }
@@ -243,6 +247,10 @@ func (s *Server) setupRoutes() {
 	adminAPI.HandleFunc("/users/{id}", srv(s.HandleAdminDeleteUser)).Methods("DELETE")
 	// Администратор сервера — всё; администратор организации — только своё
 	// (проверка в обработчиках).
+	adminAPI.HandleFunc("/organizations/{org}/directory", s.HandleAdminSaveDirectory).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/directory", s.HandleAdminDeleteDirectory).Methods("DELETE")
+	adminAPI.HandleFunc("/organizations/{org}/directory/test", s.HandleAdminTestDirectory).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/directory/sync", s.HandleAdminSyncDirectory).Methods("POST")
 	adminAPI.HandleFunc("/organizations/{org}/admins", s.HandleAdminCreateOrgAdmin).Methods("POST")
 	adminAPI.HandleFunc("/organizations/{org}/admins/{id}", s.HandleAdminDeleteOrgAdmin).Methods("DELETE")
 	adminAPI.HandleFunc("/domains", s.HandleAdminCreateDomain).Methods("POST")
@@ -406,6 +414,7 @@ func (s *Server) setupRoutes() {
 	web.Handle("/admin/users", s.WebAdminMiddleware(s.serverAdminOnly(s.HandleAdminListUsers))).Methods("GET")
 	web.Handle("/admin/domains", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminDomainsPage))).Methods("GET")
 	web.Handle("/admin/organizations", s.WebAdminMiddleware(s.serverAdminOnly(s.HandleAdminOrganizationsPage))).Methods("GET")
+	web.Handle("/admin/organizations/{org}/directory", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminDirectoryPage))).Methods("GET")
 
 	// Domains (for MX server)
 

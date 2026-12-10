@@ -17,6 +17,10 @@ func HashPassword(password string) (string, error) {
 }
 
 // VerifyPassword checks if a password matches the hash
+// directoryUnavailableMsg: the sign-in of a member of staff whose
+// directory did not answer — no grace sign-in, but no "wrong password" either.
+const directoryUnavailableMsg = "Каталог организации сейчас недоступен — войти не получится. Попробуйте позже или сообщите администратору."
+
 func VerifyPassword(hash, password string) bool {
 	err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
 	return err == nil

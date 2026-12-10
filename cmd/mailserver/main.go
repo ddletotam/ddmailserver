@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/ddletotam/ddmailserver/internal/directory"
 	"github.com/ddletotam/ddmailserver/internal/maillink"
 	"log"
 	"net"
@@ -473,6 +474,15 @@ func main() {
 	webSrv.SetClientIPResolver(clientIPResolver)
 	webSrv.SetAuthLimiter(authLimiter)
 	webSrv.SetNotifyHub(notifyHub)
+	// Каталоги организаций (AD/LDAP, docs/corporate-plan.md 1.2–1.4): пароли
+	// сотрудников проверяет каталог, состав сотрудников синхронизируется.
+	dirService := directory.New(database, func(userID int64) {
+		notifyHub.Publish(notify.Event{UserID: userID, Type: notify.EventSessionRevoked})
+	})
+	database.SetDirectoryPasswordCheck(dirService.CheckPassword)
+	webSrv.SetDirectory(dirService)
+	dirCtx, stopDirectory := context.WithCancel(context.Background())
+	go dirService.Run(dirCtx)
 	// Push о новой почте (ios §7, android §7): без ключа службы — выключен,
 	// регистрация токенов всё равно принимается.
 	pushDispatcher := newPushDispatcher(cfg.Push, database, notifyHub)
@@ -581,6 +591,7 @@ func main() {
 	log.Printf("Received %v, shutting down gracefully...", sig)
 	stopSearch()
 	stopFeed()
+	stopDirectory()
 
 	shutdown(sigChan, scheduler, idleManager, listeners, pool, database)
 }

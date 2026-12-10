@@ -26,8 +26,19 @@ type User struct {
 	// AdminOrgID: an administrator limited to this organization (migration
 	// 079); 0 — the server administrator, or not an administrator at all.
 	AdminOrgID int64 `json:"admin_org_id,omitempty"`
+	// DirOrgID: a member of staff whose password and presence come from
+	// this organization's directory (migration 080); 0 — an ordinary user.
+	DirOrgID int64 `json:"dir_org_id,omitempty"`
+	// DirBlocked: the directory says no — disabled, left the group or gone.
+	DirBlocked bool  `json:"dir_blocked,omitempty"`
 	CreatedAt  int64 `json:"created_at"`
 	UpdatedAt  int64 `json:"updated_at"`
+}
+
+// FromDirectory: the password lives in the organization's directory; this
+// server neither checks nor changes it.
+func (u *User) FromDirectory() bool {
+	return u.DirOrgID != 0
 }
 
 // IsAdmin returns true if user is an administrator
@@ -64,7 +75,7 @@ func (u *User) IsMailbox() bool {
 
 // Blocked: may not sign in anywhere — banned or not yet approved.
 func (u *User) Blocked() bool {
-	return u.IsBannedFlag || u.PendingFlag
+	return u.IsBannedFlag || u.PendingFlag || u.DirBlocked
 }
 
 // AppPassword is a scoped credential that authenticates a user on the protocol
