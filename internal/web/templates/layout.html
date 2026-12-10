@@ -30,6 +30,7 @@
                 <div class="collapse navbar-collapse" id="sidebar-menu">
                     <ul class="navbar-nav pt-lg-3">
                         {{if and .User .User.IsAdmin}}
+                        {{if .User.IsServerAdmin}}
                         <li class="nav-item">
                             <a class="nav-link" href="/admin">
                                 <span class="nav-link-icon d-md-none d-lg-inline-block">
@@ -39,11 +40,20 @@
                             </a>
                         </li>
                         <li class="nav-item">
+                            <a class="nav-link" href="/admin/organizations">
+                                <span class="nav-link-icon d-md-none d-lg-inline-block">
+                                    <i class="ti ti-building"></i>
+                                </span>
+                                <span class="nav-link-title">Организации</span>
+                            </a>
+                        </li>
+                        {{end}}
+                        <li class="nav-item">
                             <a class="nav-link" href="/admin/domains">
                                 <span class="nav-link-icon d-md-none d-lg-inline-block">
                                     <i class="ti ti-world"></i>
                                 </span>
-                                <span class="nav-link-title">{{t "nav.domains"}}</span>
+                                <span class="nav-link-title">{{if .User.IsOrgAdmin}}Организация{{else}}{{t "nav.domains"}}{{end}}</span>
                             </a>
                         </li>
                         <li class="nav-item mt-auto">

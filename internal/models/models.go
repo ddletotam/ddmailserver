@@ -22,14 +22,28 @@ type User struct {
 	PendingFlag bool `json:"pending,omitempty"`
 	// Kind: "user" (a person) or "mailbox" — the account of a mailbox on a
 	// hosted domain, signing in on IMAP/SMTP with its address (migration 063).
-	Kind      string `json:"kind,omitempty"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	Kind string `json:"kind,omitempty"`
+	// AdminOrgID: an administrator limited to this organization (migration
+	// 079); 0 — the server administrator, or not an administrator at all.
+	AdminOrgID int64 `json:"admin_org_id,omitempty"`
+	CreatedAt  int64 `json:"created_at"`
+	UpdatedAt  int64 `json:"updated_at"`
 }
 
 // IsAdmin returns true if user is an administrator
 func (u *User) IsAdmin() bool {
 	return u.IsAdminFlag
+}
+
+// IsServerAdmin: an administrator of the whole server, not limited to one
+// organization.
+func (u *User) IsServerAdmin() bool {
+	return u.IsAdminFlag && u.AdminOrgID == 0
+}
+
+// IsOrgAdmin: an administrator of one organization only.
+func (u *User) IsOrgAdmin() bool {
+	return u.IsAdminFlag && u.AdminOrgID != 0
 }
 
 // IsBanned returns true if user is banned from logging in
@@ -357,6 +371,17 @@ type Domain struct {
 	VerifyToken    string `json:"-"`
 	VerifiedAt     int64  `json:"verified_at,omitempty"`
 	VerifiedMethod string `json:"verified_method,omitempty"` // dns_txt | admin | legacy
+	// OrganizationID: the organization the domain belongs to; 0 — none
+	// (migration 079).
+	OrganizationID int64 `json:"organization_id,omitempty"`
+}
+
+// Organization is a company on this server: it owns hosted domains, and
+// their mailboxes are its staff (docs/corporate-plan.md, stage 1.1).
+type Organization struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"created_at"`
 }
 
 // Ways a domain gets verified (domains.verified_method).

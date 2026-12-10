@@ -46,6 +46,12 @@ func toAdminUserRows(users []*models.User, currentID int64) []adminUserRow {
 // management). Already gated by WebAdminMiddleware, so we don't re-check here.
 func (s *Server) HandleAdminPage(w http.ResponseWriter, r *http.Request) {
 	user := s.GetUserFromContext(r.Context())
+	// An organization administrator has nothing server-wide: their page is
+	// the organization's domains.
+	if user.IsOrgAdmin() {
+		http.Redirect(w, r, "/admin/domains", http.StatusSeeOther)
+		return
+	}
 
 	googleSettings, _ := s.database.GetGoogleOAuthSettings()
 	if googleSettings == nil {
@@ -93,7 +99,7 @@ func (s *Server) HandleAdminPage(w http.ResponseWriter, r *http.Request) {
 		GoogleOAuthEnabled:     s.googleOAuth != nil,
 		MicrosoftOAuthEnabled:  s.microsoftOAuth != nil,
 		Users:                  toAdminUserRows(users, user.ID),
-		Audit:                  s.adminAuditRows(),
+		Audit:                  s.adminAuditRows(0),
 		RegistrationMode:       s.registrationMode(),
 		Admins:                 adminRows(users, user.ID),
 		Limits:                 s.adminLimits(),
@@ -200,8 +206,10 @@ type adminAuditRow struct {
 	When, Who, Action, Target, IP string
 }
 
-func (s *Server) adminAuditRows() []adminAuditRow {
-	actions, err := s.database.ListAdminActions(100)
+// adminAuditRows: the newest log entries — all of them for orgID 0, else
+// only those about that organization.
+func (s *Server) adminAuditRows(orgID int64) []adminAuditRow {
+	actions, err := s.database.ListAdminActions(100, orgID)
 	if err != nil {
 		log.Printf("admin audit list: %v", err)
 		return nil
@@ -235,11 +243,12 @@ func (s *Server) revokeSessions(userID int64) {
 	s.notifyHub.Publish(notify.Event{UserID: userID, Type: notify.EventSessionRevoked})
 }
 
-// adminRows: the administrator accounts (users table shows only users).
+// adminRows: the server administrator accounts (users table shows only
+// users; organization administrators are on the organizations page).
 func adminRows(users []*models.User, currentID int64) []adminUserRow {
 	var rows []adminUserRow
 	for _, u := range users {
-		if !u.IsAdmin() {
+		if !u.IsServerAdmin() {
 			continue
 		}
 		rows = append(rows, adminUserRow{

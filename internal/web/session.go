@@ -60,7 +60,7 @@ func (s *Server) APIAuthMiddleware(next http.Handler) http.Handler {
 			respondError(w, http.StatusUnauthorized, "unauthorized - please login")
 			return
 		}
-		if user.IsAdmin() && !adminMayCallAPI(r.URL.Path) {
+		if user.IsAdmin() && !adminMayCallAPIAs(user, r.URL.Path) {
 			respondError(w, http.StatusForbidden, "administrator accounts have no mail access")
 			return
 		}

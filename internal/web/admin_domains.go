@@ -32,19 +32,38 @@ type adminDomainRow struct {
 	Enabled   bool
 	Verified  bool
 	Owner     string
+	OrgID     int64
+	OrgName   string
+	VerifyTXT string // the TXT value to publish while not verified
 	Mailboxes []adminMailboxRow
 }
 
-// HandleAdminDomainsPage lists every domain and mailbox of the server.
+// HandleAdminDomainsPage lists the domains and mailboxes the administrator
+// manages: all of the server's, or one organization's.
 func (s *Server) HandleAdminDomainsPage(w http.ResponseWriter, r *http.Request) {
 	user := s.GetUserFromContext(r.Context())
-	domains, err := s.database.GetAllDomains()
+	var domains []*models.Domain
+	var err error
+	if user.IsOrgAdmin() {
+		domains, err = s.database.GetDomainsByOrganization(user.AdminOrgID)
+	} else {
+		domains, err = s.database.GetAdminDomains()
+	}
 	if err != nil {
 		log.Printf("admin domains: %v", err)
 	}
+	orgs, err := s.database.ListOrganizations()
+	if err != nil {
+		log.Printf("admin domains: organizations: %v", err)
+	}
+	orgNames := map[int64]string{}
+	for _, o := range orgs {
+		orgNames[o.ID] = o.Name
+	}
 	names := map[int64]string{}
 	var people []string // кому можно выдать адрес: люди, не админы и не ящики
-	if users, err := s.database.ListUsers(); err == nil {
+	users, err := s.database.ListUsers()
+	if err == nil {
 		for _, u := range users {
 			names[u.ID] = u.Username
 			if !u.IsMailbox() && !u.IsAdmin() {
@@ -54,7 +73,11 @@ func (s *Server) HandleAdminDomainsPage(w http.ResponseWriter, r *http.Request) 
 	}
 	var rows []adminDomainRow
 	for _, d := range domains {
-		row := adminDomainRow{ID: d.ID, Domain: d.Domain, Enabled: d.Enabled, Verified: d.Verified, Owner: names[d.UserID]}
+		row := adminDomainRow{ID: d.ID, Domain: d.Domain, Enabled: d.Enabled, Verified: d.Verified,
+			Owner: names[d.UserID], OrgID: d.OrganizationID, OrgName: orgNames[d.OrganizationID]}
+		if !d.Verified {
+			row.VerifyTXT = domainVerifyPrefix + d.VerifyToken
+		}
 		mbs, err := s.database.GetMailboxesByDomainID(d.ID)
 		if err != nil {
 			log.Printf("admin domains: mailboxes of %s: %v", d.Domain, err)
@@ -69,13 +92,28 @@ func (s *Server) HandleAdminDomainsPage(w http.ResponseWriter, r *http.Request) 
 		}
 		rows = append(rows, row)
 	}
-	host := s.publicEndpoints.Hostname
-	s.renderTemplate(w, "admin_domains.html", struct {
+	data := struct {
 		PageData
 		Domains  []adminDomainRow
 		MailHost string
 		People   []string
-	}{PageData: PageData{Title: "Domains", User: user}, Domains: rows, MailHost: host, People: people})
+		Orgs     []*models.Organization
+		OrgAdmin bool   // the page of one organization's administrator
+		OrgName  string // …and that organization
+		OrgID    int64
+		Admins   []adminUserRow // …and its administrators
+		Audit    []adminAuditRow
+	}{PageData: PageData{Title: "Domains", User: user}, Domains: rows, MailHost: s.publicEndpoints.Hostname, Orgs: orgs}
+	if user.IsOrgAdmin() {
+		data.OrgAdmin, data.OrgID, data.OrgName = true, user.AdminOrgID, orgNames[user.AdminOrgID]
+		data.Admins = orgAdminRows(users, user.AdminOrgID, user.ID)
+		data.Audit = s.adminAuditRows(user.AdminOrgID)
+	} else {
+		// Адрес для существующего пользователя выдаёт только админ сервера:
+		// админ организации чужих пользователей сервера не видит.
+		data.People = people
+	}
+	s.renderTemplate(w, "admin_domains.html", data)
 }
 
 func adminPathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -97,6 +135,22 @@ func (s *Server) HandleAdminCreateDomain(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	d := &models.Domain{Domain: name, UserID: admin.ID, Enabled: true, Verified: true, VerifiedMethod: models.DomainVerifiedAdmin}
+	if admin.IsOrgAdmin() {
+		// Админ организации доказывает владение доменом записью в DNS, как
+		// пользователь: иначе он мог бы забрать себе чужой домен.
+		d.Verified, d.VerifiedMethod, d.OrganizationID = false, "", admin.AdminOrgID
+	} else if v := strings.TrimSpace(r.FormValue("organization_id")); v != "" && v != "0" {
+		orgID, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || orgID <= 0 {
+			respondError(w, http.StatusBadRequest, "invalid organization")
+			return
+		}
+		if _, err := s.database.GetOrganization(orgID); err != nil {
+			respondError(w, http.StatusNotFound, "organization not found")
+			return
+		}
+		d.OrganizationID = orgID
+	}
 	if err := s.database.CreateDomain(d); err != nil {
 		if errors.Is(err, db.ErrDomainTaken) {
 			respondError(w, http.StatusConflict, "domain already exists")
@@ -106,8 +160,8 @@ func (s *Server) HandleAdminCreateDomain(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
-	s.auditAdmin(r, admin, "domain.create", "domain", d.ID, name)
-	respondJSON(w, http.StatusCreated, map[string]int64{"id": d.ID})
+	s.auditAdminOrg(r, admin, d.OrganizationID, "domain.create", "domain", d.ID, name)
+	respondJSON(w, http.StatusCreated, map[string]any{"id": d.ID, "verified": d.Verified})
 }
 
 func (s *Server) HandleAdminToggleDomain(w http.ResponseWriter, r *http.Request) {
@@ -115,16 +169,15 @@ func (s *Server) HandleAdminToggleDomain(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	d, err := s.database.GetDomainByID(id)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "domain not found")
+	d, ok := s.adminDomain(w, r, id)
+	if !ok {
 		return
 	}
 	if err := s.database.SetDomainEnabled(id, !d.Enabled); err != nil {
 		respondError(w, http.StatusInternalServerError, "update failed")
 		return
 	}
-	s.auditAdmin(r, s.GetUserFromContext(r.Context()), map[bool]string{true: "domain.enable", false: "domain.disable"}[!d.Enabled], "domain", id, d.Domain)
+	s.auditAdminOrg(r, s.GetUserFromContext(r.Context()), d.OrganizationID, map[bool]string{true: "domain.enable", false: "domain.disable"}[!d.Enabled], "domain", id, d.Domain)
 	respondJSON(w, http.StatusOK, map[string]bool{"enabled": !d.Enabled})
 }
 
@@ -133,9 +186,8 @@ func (s *Server) HandleAdminDeleteDomain(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	d, err := s.database.GetDomainByID(id)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "domain not found")
+	d, ok := s.adminDomain(w, r, id)
+	if !ok {
 		return
 	}
 	accounts, err := s.database.DeleteDomainAndAccounts(id)
@@ -147,7 +199,7 @@ func (s *Server) HandleAdminDeleteDomain(w http.ResponseWriter, r *http.Request)
 	for _, a := range accounts {
 		s.revokeSessions(a)
 	}
-	s.auditAdmin(r, s.GetUserFromContext(r.Context()), "domain.delete", "domain", id, d.Domain)
+	s.auditAdminOrg(r, s.GetUserFromContext(r.Context()), d.OrganizationID, "domain.delete", "domain", id, d.Domain)
 	respondJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -160,9 +212,12 @@ func (s *Server) HandleAdminCreateMailbox(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusBadRequest, "invalid domain")
 		return
 	}
-	d, err := s.database.GetDomainByID(domainID)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "domain not found")
+	d, ok := s.adminDomain(w, r, domainID)
+	if !ok {
+		return
+	}
+	if !d.Verified {
+		respondError(w, http.StatusBadRequest, "Сначала подтвердите домен записью в DNS")
 		return
 	}
 	local := strings.ToLower(strings.TrimSpace(r.FormValue("local_part")))
@@ -174,6 +229,10 @@ func (s *Server) HandleAdminCreateMailbox(w http.ResponseWriter, r *http.Request
 	// Адрес существующего пользователя: ящик без своей учётки, почта ложится
 	// этому пользователю, отправлять с адреса может он (как старые ящики).
 	if ownerName := strings.TrimSpace(r.FormValue("owner")); ownerName != "" {
+		if !admin.IsServerAdmin() {
+			respondError(w, http.StatusForbidden, "только для администратора сервера")
+			return
+		}
 		owner, err := s.database.GetUserByUsername(ownerName)
 		if err != nil || owner.IsMailbox() {
 			respondError(w, http.StatusBadRequest, "user not found")
@@ -188,7 +247,7 @@ func (s *Server) HandleAdminCreateMailbox(w http.ResponseWriter, r *http.Request
 			respondError(w, http.StatusConflict, "mailbox already exists")
 			return
 		}
-		s.auditAdmin(r, admin, "mailbox.create_for_user", "mailbox", mb.ID, address+" -> "+owner.Username)
+		s.auditAdminOrg(r, admin, d.OrganizationID, "mailbox.create_for_user", "mailbox", mb.ID, address+" -> "+owner.Username)
 		respondJSON(w, http.StatusCreated, map[string]string{"address": address, "owner": owner.Username})
 		return
 	}
@@ -204,7 +263,7 @@ func (s *Server) HandleAdminCreateMailbox(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
-	s.auditAdmin(r, admin, "mailbox.create", "mailbox", mb.ID, address)
+	s.auditAdminOrg(r, admin, d.OrganizationID, "mailbox.create", "mailbox", mb.ID, address)
 	respondJSON(w, http.StatusCreated, map[string]string{"address": address, "password": password})
 }
 
@@ -232,14 +291,8 @@ func (s *Server) HandleAdminMailboxPassword(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	mb, err := s.database.GetMailboxByID(id)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "mailbox not found")
-		return
-	}
-	d, err := s.database.GetDomainByID(mb.DomainID)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "domain not found")
+	mb, d, ok := s.adminMailboxDomain(w, r, id)
+	if !ok {
 		return
 	}
 	address := mb.LocalPart + "@" + d.Domain
@@ -251,7 +304,7 @@ func (s *Server) HandleAdminMailboxPassword(w http.ResponseWriter, r *http.Reque
 			respondError(w, http.StatusInternalServerError, "convert failed")
 			return
 		}
-		s.auditAdmin(r, admin, "mailbox.convert", "mailbox", mb.ID, address)
+		s.auditAdminOrg(r, admin, d.OrganizationID, "mailbox.convert", "mailbox", mb.ID, address)
 		respondJSON(w, http.StatusOK, map[string]string{"address": address, "password": password})
 		return
 	}
@@ -270,7 +323,7 @@ func (s *Server) HandleAdminMailboxPassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.revokeSessions(mb.PrincipalID)
-	s.auditAdmin(r, admin, "mailbox.password", "mailbox", mb.ID, address)
+	s.auditAdminOrg(r, admin, d.OrganizationID, "mailbox.password", "mailbox", mb.ID, address)
 	respondJSON(w, http.StatusOK, map[string]string{"address": address, "password": password})
 }
 
@@ -279,9 +332,8 @@ func (s *Server) HandleAdminToggleMailbox(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	mb, err := s.database.GetMailboxByID(id)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "mailbox not found")
+	mb, d, ok := s.adminMailboxDomain(w, r, id)
+	if !ok {
 		return
 	}
 	principal, err := s.database.SetMailboxEnabled(id, !mb.Enabled)
@@ -292,7 +344,7 @@ func (s *Server) HandleAdminToggleMailbox(w http.ResponseWriter, r *http.Request
 	if mb.Enabled && principal != 0 {
 		s.revokeSessions(principal)
 	}
-	s.auditAdmin(r, s.GetUserFromContext(r.Context()), map[bool]string{true: "mailbox.enable", false: "mailbox.disable"}[!mb.Enabled], "mailbox", id, mb.LocalPart)
+	s.auditAdminOrg(r, s.GetUserFromContext(r.Context()), d.OrganizationID, map[bool]string{true: "mailbox.enable", false: "mailbox.disable"}[!mb.Enabled], "mailbox", id, mb.LocalPart+"@"+d.Domain)
 	respondJSON(w, http.StatusOK, map[string]bool{"enabled": !mb.Enabled})
 }
 
@@ -301,9 +353,8 @@ func (s *Server) HandleAdminDeleteMailbox(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	mb, err := s.database.GetMailboxByID(id)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "mailbox not found")
+	mb, d, ok := s.adminMailboxDomain(w, r, id)
+	if !ok {
 		return
 	}
 	principal, err := s.database.DeleteMailboxAndAccount(id)
@@ -315,7 +366,7 @@ func (s *Server) HandleAdminDeleteMailbox(w http.ResponseWriter, r *http.Request
 	if principal != 0 {
 		s.revokeSessions(principal)
 	}
-	s.auditAdmin(r, s.GetUserFromContext(r.Context()), "mailbox.delete", "mailbox", id, mb.LocalPart)
+	s.auditAdminOrg(r, s.GetUserFromContext(r.Context()), d.OrganizationID, "mailbox.delete", "mailbox", id, mb.LocalPart+"@"+d.Domain)
 	respondJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 

@@ -23,12 +23,13 @@ var ErrDomainTaken = errors.New("domain already exists")
 
 // domainColumns is the SELECT list scanned by scanDomain.
 const domainColumns = `id, domain, user_id, enabled, COALESCE(created_at, 0),
-	verified, verify_token, COALESCE(verified_at, 0), COALESCE(verified_method, '')`
+	verified, verify_token, COALESCE(verified_at, 0), COALESCE(verified_method, ''),
+	COALESCE(organization_id, 0)`
 
 func scanDomain(row interface{ Scan(...any) error }) (*models.Domain, error) {
 	d := &models.Domain{}
 	err := row.Scan(&d.ID, &d.Domain, &d.UserID, &d.Enabled, &d.CreatedAt,
-		&d.Verified, &d.VerifyToken, &d.VerifiedAt, &d.VerifiedMethod)
+		&d.Verified, &d.VerifyToken, &d.VerifiedAt, &d.VerifiedMethod, &d.OrganizationID)
 	return d, err
 }
 
@@ -91,11 +92,11 @@ func (db *DB) CreateDomain(domain *models.Domain) error {
 	}
 
 	err = tx.QueryRow(`
-		INSERT INTO domains (domain, user_id, enabled, created_at, verified, verify_token, verified_at, verified_method)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO domains (domain, user_id, enabled, created_at, verified, verify_token, verified_at, verified_method, organization_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id`,
 		domain.Domain, domain.UserID, domain.Enabled, domain.CreatedAt,
-		domain.Verified, domain.VerifyToken, verifiedAt, verifiedMethod,
+		domain.Verified, domain.VerifyToken, verifiedAt, verifiedMethod, nullOrgID(domain.OrganizationID),
 	).Scan(&domain.ID)
 	if isUniqueViolation(err) {
 		return ErrDomainTaken
@@ -191,6 +192,15 @@ func (db *DB) GetDomainByName(domainName string) (*models.Domain, error) {
 // GetDomainsByUserID returns all domains for a user, verified or pending.
 func (db *DB) GetDomainsByUserID(userID int64) ([]*models.Domain, error) {
 	return db.queryDomains(`SELECT `+domainColumns+` FROM domains WHERE user_id = $1 ORDER BY domain`, userID)
+}
+
+// GetAdminDomains returns every verified domain, enabled or not, and the
+// organizations' domains still waiting for their DNS check — what the server
+// administrator manages. (GetAllDomains drops disabled ones: a disabled
+// domain vanished from the admin page and could not be enabled again.)
+func (db *DB) GetAdminDomains() ([]*models.Domain, error) {
+	return db.queryDomains(`SELECT ` + domainColumns + ` FROM domains
+		WHERE verified OR organization_id IS NOT NULL ORDER BY domain`)
 }
 
 // GetAllDomains returns all enabled, verified domains (for MX server)

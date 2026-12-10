@@ -63,7 +63,9 @@ func (s *Server) HandleAdminDeleteAdmin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	target, err := s.database.GetUserByID(id)
-	if err != nil || !target.IsAdmin() {
+	if err != nil || !target.IsServerAdmin() {
+		// Organization administrators are removed through their
+		// organization (HandleAdminDeleteOrgAdmin).
 		respondError(w, http.StatusNotFound, "administrator not found")
 		return
 	}
@@ -71,7 +73,7 @@ func (s *Server) HandleAdminDeleteAdmin(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusBadRequest, "this administrator owns domains; delete or move them first")
 		return
 	}
-	n, err := s.database.CountAdmins()
+	n, err := s.database.CountServerAdmins()
 	if err != nil || n <= 1 {
 		respondError(w, http.StatusBadRequest, "cannot delete the last administrator")
 		return

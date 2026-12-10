@@ -1,0 +1,117 @@
+{{define "content"}}
+<div class="row row-cards">
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header"><h3 class="card-title">Организации</h3></div>
+            <div class="card-body">
+                <form id="org-form" class="d-flex gap-2">
+                    <input type="text" name="name" class="form-control" placeholder="Название организации" maxlength="200" required>
+                    <button type="submit" class="btn btn-primary text-nowrap">Создать</button>
+                </form>
+                <div class="text-muted small mt-2">
+                    Организация — компания на этом сервере: её домены, сотрудники (ящики этих доменов) и её администраторы.
+                    Администратор организации управляет только ею. Домены передаются организации на странице «Домены».
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12"><div id="org-secret"></div></div>
+
+    {{range .Orgs}}
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between">
+                <h3 class="card-title">{{.Name}}</h3>
+                <div class="btn-list">
+                    <button class="btn btn-sm btn-outline-secondary" data-rename="{{.ID}}" data-name="{{.Name}}">Переименовать</button>
+                    <button class="btn btn-sm btn-outline-danger" data-act="DELETE" data-url="/api/admin/organizations/{{.ID}}" data-confirm="Удалить организацию {{.Name}} вместе с её администраторами?"><i class="ti ti-trash"></i></button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="mb-3">
+                    <span class="text-muted">Домены:</span>
+                    {{range .Domains}}<span class="badge bg-blue-lt ms-1">{{.}}</span>{{else}}<span class="text-muted ms-1">нет</span>{{end}}
+                </div>
+                <div class="text-muted mb-1">Администраторы:</div>
+                <table class="table table-sm table-vcenter">
+                    <tbody>
+                    {{$org := .ID}}
+                    {{range .Admins}}
+                    <tr>
+                        <td>{{.Username}}</td>
+                        <td class="text-end"><button class="btn btn-sm btn-outline-danger" data-act="DELETE" data-url="/api/admin/organizations/{{$org}}/admins/{{.ID}}" data-confirm="Удалить администратора {{.Username}}?"><i class="ti ti-trash"></i></button></td>
+                    </tr>
+                    {{else}}
+                    <tr><td class="text-muted">пока нет</td></tr>
+                    {{end}}
+                    </tbody>
+                </table>
+                <form class="org-admin-form d-flex gap-2 mt-2" data-org="{{.ID}}">
+                    <input type="text" name="username" class="form-control" placeholder="логин администратора" required>
+                    <button type="submit" class="btn btn-primary text-nowrap">Добавить администратора</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    {{else}}
+    <div class="col-12 text-muted">Организаций пока нет.</div>
+    {{end}}
+</div>
+
+<script>
+(function () {
+    function send(method, url, body) {
+        return fetch(url, { method: method, credentials: 'same-origin', body: body }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (j) {
+                if (!r.ok) throw new Error((j && j.error) || r.statusText);
+                return j;
+            });
+        });
+    }
+    document.getElementById('org-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        send('POST', '/api/admin/organizations', new FormData(e.target)).then(function () { location.reload(); })
+            .catch(function (err) { alert(err.message); });
+    });
+    document.querySelectorAll('.org-admin-form').forEach(function (f) {
+        f.addEventListener('submit', function (e) {
+            e.preventDefault();
+            send('POST', '/api/admin/organizations/' + f.dataset.org + '/admins', new FormData(f)).then(function (j) {
+                sessionStorage.setItem('ddmail-org-secret', JSON.stringify(j));
+                location.reload();
+            }).catch(function (err) { alert(err.message); });
+        });
+    });
+    document.addEventListener('click', function (e) {
+        var rn = e.target.closest('[data-rename]');
+        if (rn) {
+            e.preventDefault();
+            var name = prompt('Новое название', rn.dataset.name);
+            if (!name) return;
+            var fd = new FormData();
+            fd.append('name', name);
+            send('POST', '/api/admin/organizations/' + rn.dataset.rename + '/rename', fd)
+                .then(function () { location.reload(); }).catch(function (err) { alert(err.message); });
+            return;
+        }
+        var b = e.target.closest('[data-act]');
+        if (!b) return;
+        e.preventDefault();
+        if (b.dataset.confirm && !confirm(b.dataset.confirm)) return;
+        send(b.dataset.act, b.dataset.url).then(function () { location.reload(); })
+            .catch(function (err) { alert(err.message); });
+    });
+    try {
+        var s = sessionStorage.getItem('ddmail-org-secret');
+        if (s) {
+            sessionStorage.removeItem('ddmail-org-secret');
+            var j = JSON.parse(s), d = document.createElement('div');
+            d.className = 'alert alert-info';
+            d.textContent = 'Администратор ' + j.username + ', пароль: ' + j.password + ' — сохраните, больше не покажем.';
+            document.getElementById('org-secret').appendChild(d);
+        }
+    } catch (_) {}
+})();
+</script>
+{{end}}

@@ -30,7 +30,7 @@ func TestAuthenticateProtocolRefusesAdmin(t *testing.T) {
 	if err := db.LogAdminAction(AdminAction{AdminID: u.ID, AdminName: name, Action: "test", TargetType: "user", TargetID: 42}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.ListAdminActions(5)
+	got, err := db.ListAdminActions(5, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

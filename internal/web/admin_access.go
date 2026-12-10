@@ -24,6 +24,16 @@ var adminAllowedAPI = []string{
 	"/api/settings/oauth/",
 }
 
+// adminMayCallAPIAs: adminMayCallAPI for this administrator. The OAuth
+// application settings belong to the whole server — not to an organization
+// administrator.
+func adminMayCallAPIAs(u *models.User, path string) bool {
+	if u.IsOrgAdmin() && strings.HasPrefix(path, "/api/settings/oauth/") {
+		return false
+	}
+	return adminMayCallAPI(path)
+}
+
 func adminMayCallAPI(path string) bool {
 	for _, p := range adminAllowedAPI {
 		if path == p || strings.HasPrefix(path, p+"/") || (strings.HasSuffix(p, "/") && strings.HasPrefix(path, p)) {
@@ -87,15 +97,28 @@ func (s *Server) adminNetworkAllowed(r *http.Request) bool {
 }
 
 // auditAdmin records an administrator action; a failed write is logged, the
-// action itself already happened.
+// action itself already happened. An organization administrator's actions
+// are always about their organization.
 func (s *Server) auditAdmin(r *http.Request, admin *models.User, action, targetType string, targetID int64, details string) {
 	if admin == nil {
 		return
 	}
+	s.auditAdminOrg(r, admin, admin.AdminOrgID, action, targetType, targetID, details)
+}
+
+// auditAdminOrg records an action concerning organization orgID (0 — none),
+// so that the organization's administrators see it in their log.
+func (s *Server) auditAdminOrg(r *http.Request, admin *models.User, orgID int64, action, targetType string, targetID int64, details string) {
+	if admin == nil {
+		return
+	}
+	if admin.AdminOrgID != 0 {
+		orgID = admin.AdminOrgID
+	}
 	a := db.AdminAction{
 		AdminID: admin.ID, AdminName: admin.Username, Action: action,
 		TargetType: targetType, TargetID: targetID, Details: details,
-		IP: s.clientIP.FromRequest(r),
+		IP: s.clientIP.FromRequest(r), OrganizationID: orgID,
 	}
 	if err := s.database.LogAdminAction(a); err != nil {
 		log.Printf("admin audit: %v", err)

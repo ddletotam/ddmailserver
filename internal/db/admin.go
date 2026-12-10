@@ -36,6 +36,9 @@ type AdminAction struct {
 	Details    string
 	IP         string
 	CreatedAt  int64
+	// OrganizationID: the organization the action concerned; 0 — the server
+	// as a whole (migration 079).
+	OrganizationID int64
 }
 
 // LogAdminAction records what an administrator did.
@@ -48,20 +51,23 @@ func (db *DB) LogAdminAction(a AdminAction) error {
 		a.CreatedAt = timeutil.Now()
 	}
 	_, err := db.Exec(`
-		INSERT INTO admin_audit_log (admin_id, admin_name, action, target_type, target_id, details, ip, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		a.AdminID, a.AdminName, a.Action, a.TargetType, target, a.Details, a.IP, a.CreatedAt)
+		INSERT INTO admin_audit_log (admin_id, admin_name, action, target_type, target_id, details, ip, created_at, organization_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		a.AdminID, a.AdminName, a.Action, a.TargetType, target, a.Details, a.IP, a.CreatedAt, nullOrgID(a.OrganizationID))
 	if err != nil {
 		return fmt.Errorf("failed to log admin action: %w", err)
 	}
 	return nil
 }
 
-// ListAdminActions returns the newest entries of the audit log.
-func (db *DB) ListAdminActions(limit int) ([]AdminAction, error) {
+// ListAdminActions returns the newest entries of the audit log: all of them
+// for orgID 0, otherwise only those concerning that organization.
+func (db *DB) ListAdminActions(limit int, orgID int64) ([]AdminAction, error) {
 	rows, err := db.Query(`
-		SELECT id, COALESCE(admin_id, 0), admin_name, action, target_type, COALESCE(target_id, 0), details, ip, created_at
-		FROM admin_audit_log ORDER BY created_at DESC, id DESC LIMIT $1`, limit)
+		SELECT id, COALESCE(admin_id, 0), admin_name, action, target_type, COALESCE(target_id, 0), details, ip, created_at,
+			COALESCE(organization_id, 0)
+		FROM admin_audit_log WHERE $2 = 0 OR organization_id = $2
+		ORDER BY created_at DESC, id DESC LIMIT $1`, limit, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list admin actions: %w", err)
 	}
@@ -69,7 +75,7 @@ func (db *DB) ListAdminActions(limit int) ([]AdminAction, error) {
 	var out []AdminAction
 	for rows.Next() {
 		var a AdminAction
-		if err := rows.Scan(&a.ID, &a.AdminID, &a.AdminName, &a.Action, &a.TargetType, &a.TargetID, &a.Details, &a.IP, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.AdminID, &a.AdminName, &a.Action, &a.TargetType, &a.TargetID, &a.Details, &a.IP, &a.CreatedAt, &a.OrganizationID); err != nil {
 			return nil, fmt.Errorf("failed to scan admin action: %w", err)
 		}
 		out = append(out, a)

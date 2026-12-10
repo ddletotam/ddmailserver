@@ -225,22 +225,34 @@ func (s *Server) setupRoutes() {
 	// more-specific prefix wins in gorilla/mux's first-match-wins traversal.
 	adminAPI := s.router.PathPrefix("/api/admin").Subrouter()
 	adminAPI.Use(s.APIAdminMiddleware)
-	adminAPI.HandleFunc("/users/{id}/ban", s.HandleAdminToggleBan).Methods("POST")
-	adminAPI.HandleFunc("/users/{id}/approve", s.HandleAdminApproveUser).Methods("POST")
-	adminAPI.HandleFunc("/settings/registration", s.HandleAdminSetRegistrationMode).Methods("POST")
-	adminAPI.HandleFunc("/settings/limits", s.HandleAdminSetLimits).Methods("POST")
-	adminAPI.HandleFunc("/invites", s.HandleAdminCreateInvite).Methods("POST")
-	adminAPI.HandleFunc("/admins", s.HandleAdminCreateAdmin).Methods("POST")
+	// Только администратор сервера: пользователи, регистрация, лимиты,
+	// приглашения, администраторы сервера, организации.
+	srv := s.serverAdminOnly
+	adminAPI.HandleFunc("/users/{id}/ban", srv(s.HandleAdminToggleBan)).Methods("POST")
+	adminAPI.HandleFunc("/users/{id}/approve", srv(s.HandleAdminApproveUser)).Methods("POST")
+	adminAPI.HandleFunc("/settings/registration", srv(s.HandleAdminSetRegistrationMode)).Methods("POST")
+	adminAPI.HandleFunc("/settings/limits", srv(s.HandleAdminSetLimits)).Methods("POST")
+	adminAPI.HandleFunc("/invites", srv(s.HandleAdminCreateInvite)).Methods("POST")
+	adminAPI.HandleFunc("/admins", srv(s.HandleAdminCreateAdmin)).Methods("POST")
+	adminAPI.HandleFunc("/organizations", srv(s.HandleAdminCreateOrganization)).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/rename", srv(s.HandleAdminRenameOrganization)).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}", srv(s.HandleAdminDeleteOrganization)).Methods("DELETE")
+	adminAPI.HandleFunc("/domains/{id}/organization", srv(s.HandleAdminSetDomainOrganization)).Methods("POST")
+	adminAPI.HandleFunc("/admins/{id}", srv(s.HandleAdminDeleteAdmin)).Methods("DELETE")
+	adminAPI.HandleFunc("/invites/{id}", srv(s.HandleAdminRevokeInvite)).Methods("DELETE")
+	adminAPI.HandleFunc("/users/{id}", srv(s.HandleAdminDeleteUser)).Methods("DELETE")
+	// Администратор сервера — всё; администратор организации — только своё
+	// (проверка в обработчиках).
+	adminAPI.HandleFunc("/organizations/{org}/admins", s.HandleAdminCreateOrgAdmin).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/admins/{id}", s.HandleAdminDeleteOrgAdmin).Methods("DELETE")
 	adminAPI.HandleFunc("/domains", s.HandleAdminCreateDomain).Methods("POST")
+	adminAPI.HandleFunc("/domains/{id}/verify", s.HandleAdminVerifyDomain).Methods("POST")
 	adminAPI.HandleFunc("/domains/{id}/toggle", s.HandleAdminToggleDomain).Methods("POST")
 	adminAPI.HandleFunc("/domains/{id}", s.HandleAdminDeleteDomain).Methods("DELETE")
 	adminAPI.HandleFunc("/mailboxes", s.HandleAdminCreateMailbox).Methods("POST")
 	adminAPI.HandleFunc("/mailboxes/{id}/password", s.HandleAdminMailboxPassword).Methods("POST")
 	adminAPI.HandleFunc("/mailboxes/{id}/toggle", s.HandleAdminToggleMailbox).Methods("POST")
 	adminAPI.HandleFunc("/mailboxes/{id}", s.HandleAdminDeleteMailbox).Methods("DELETE")
-	adminAPI.HandleFunc("/admins/{id}", s.HandleAdminDeleteAdmin).Methods("DELETE")
-	adminAPI.HandleFunc("/invites/{id}", s.HandleAdminRevokeInvite).Methods("DELETE")
-	adminAPI.HandleFunc("/users/{id}", s.HandleAdminDeleteUser).Methods("DELETE")
 
 	// Accounts API (uses session cookie auth, must be registered before general API routes)
 	accountsAPI := s.router.PathPrefix("/api/accounts").Subrouter()
@@ -391,8 +403,9 @@ func (s *Server) setupRoutes() {
 	// rest. The catch-all `web` subrouter has WebAuthMiddleware globally; that
 	// runs first, then the admin gate.
 	web.Handle("/admin", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminPage))).Methods("GET")
-	web.Handle("/admin/users", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminListUsers))).Methods("GET")
+	web.Handle("/admin/users", s.WebAdminMiddleware(s.serverAdminOnly(s.HandleAdminListUsers))).Methods("GET")
 	web.Handle("/admin/domains", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminDomainsPage))).Methods("GET")
+	web.Handle("/admin/organizations", s.WebAdminMiddleware(s.serverAdminOnly(s.HandleAdminOrganizationsPage))).Methods("GET")
 
 	// Domains (for MX server)
 
