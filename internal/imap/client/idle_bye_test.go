@@ -9,13 +9,14 @@ import (
 )
 
 func TestByeReason(t *testing.T) {
-	ch := make(chan imapClient.Update, 4)
-	ch <- &imapClient.MailboxUpdate{}
-	ch <- &imapClient.StatusUpdate{Status: &imap.StatusResp{Tag: "*", Type: imap.StatusRespBye, Code: "UNAVAILABLE", Info: "Too many connections"}}
-	if got := byeReason(ch, 100*time.Millisecond); got != "[UNAVAILABLE] Too many connections" {
-		t.Fatalf("got %q", got)
+	w := &updateWatcher{mail: make(chan struct{}, 1), closed: make(chan struct{})}
+	if got := w.byeReason(10 * time.Millisecond); got != "" {
+		t.Fatalf("соединение живо: got %q", got)
 	}
-	if got := byeReason(ch, 10*time.Millisecond); got != "" {
-		t.Fatalf("empty channel: got %q", got)
+	w.handle(&imapClient.MailboxUpdate{})
+	w.handle(&imapClient.StatusUpdate{Status: &imap.StatusResp{Tag: "*", Type: imap.StatusRespBye, Code: "UNAVAILABLE", Info: "Too many connections"}})
+	close(w.closed)
+	if got := w.byeReason(100 * time.Millisecond); got != "[UNAVAILABLE] Too many connections" {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"sync"
 	"time"
 
@@ -32,6 +33,15 @@ import (
 // реконнект в 15 минут на аккаунт, выигрыш — мгновенная доставка не пропадает
 // до перезапуска сервиса.
 const idleSessionTTL = 15 * time.Minute
+
+// idleNetTimeout — предел на подключение и на каждую обычную команду сессии
+// (LOGIN, SELECT, LOGOUT). Без него библиотека ждёт ответа бесконечно, а с ней
+// и наблюдатель аккаунта: TTL проверяется только внутри цикла IDLE.
+const idleNetTimeout = time.Minute
+
+// idleDoneTimeout — сколько ждать ответа сервера на DONE, прежде чем закрыть
+// соединение.
+const idleDoneTimeout = 30 * time.Second
 
 // errIdleRefresh — плановое завершение сессии по TTL. Не ошибка: не логируется
 // как сбой и не наращивает backoff переподключения.
@@ -331,14 +341,16 @@ func (m *IdleManager) runIdleSession(ctx context.Context, account *models.Accoun
 	var conn *imapClient.Client
 	var err error
 
+	dialer := &net.Dialer{Timeout: idleNetTimeout}
 	if account.IMAPTLS {
-		conn, err = imapClient.DialTLS(addr, tlsverify.Config(account.IMAPHost))
+		conn, err = imapClient.DialWithDialerTLS(dialer, addr, tlsverify.Config(account.IMAPHost))
 	} else {
 		// Тот же обязательный STARTTLS, что и в клиенте синка: IDLE-сессия
 		// логинится теми же учётными данными и не имеет права уронить их в
 		// открытый текст.
-		conn, err = imapClient.Dial(addr)
+		conn, err = imapClient.DialWithDialer(dialer, addr)
 		if err == nil {
+			conn.Timeout = idleNetTimeout
 			if tlsErr := upgradeStartTLS(conn, account.IMAPHost); tlsErr != nil {
 				conn.Logout()
 				return tlsErr
@@ -348,6 +360,7 @@ func (m *IdleManager) runIdleSession(ctx context.Context, account *models.Accoun
 	if err != nil {
 		return fmt.Errorf("connect %s: %w", addr, err)
 	}
+	conn.Timeout = idleNetTimeout
 	defer conn.Logout()
 
 	// Authenticate (with one forced-refresh retry on OAuth failure,
@@ -388,9 +401,37 @@ func (m *IdleManager) runIdleSession(ctx context.Context, account *models.Accoun
 		m.syncCallback(account)
 	}
 
-	// Set up updates channel to receive mailbox notifications
-	updates := make(chan imapClient.Update, 16)
-	conn.Updates = updates
+	return runIdleLoop(ctx, conn, idleLoop{
+		addr:        addr,
+		ttl:         idleSessionTTL,
+		doneTimeout: idleDoneTimeout,
+		logf: func(format string, args ...interface{}) {
+			m.accountLog(account.ID, "info", format, args...)
+		},
+		onIdle: func() { sess.idleSince = time.Now() },
+		onMail: func() {
+			if m.syncCallback != nil {
+				m.syncCallback(account)
+			}
+		},
+	})
+}
+
+// idleLoop — параметры цикла IDLE одной сессии.
+type idleLoop struct {
+	addr string
+	ttl  time.Duration
+	// doneTimeout — предел ожидания ответа на DONE, дальше соединение рвём.
+	doneTimeout time.Duration
+	logf        func(format string, args ...interface{})
+	onIdle      func() // сессия вошла в IDLE
+	onMail      func() // сервер сообщил о новой почте
+}
+
+// runIdleLoop держит IDLE на соединении с выбранным INBOX до ошибки, отмены
+// ctx или истечения ttl (errIdleRefresh).
+func runIdleLoop(ctx context.Context, conn *imapClient.Client, l idleLoop) error {
+	updates := watchUpdates(conn)
 
 	idleClient := idle.NewClient(conn)
 
@@ -400,17 +441,22 @@ func (m *IdleManager) runIdleSession(ctx context.Context, account *models.Accoun
 	}
 
 	if supported {
-		m.accountLog(account.ID, "info", "connected to %s, server supports IDLE", addr)
+		l.logf("connected to %s, server supports IDLE", l.addr)
 	} else {
-		m.accountLog(account.ID, "info", "connected to %s, no IDLE support — using NOOP polling", addr)
+		l.logf("connected to %s, no IDLE support — using NOOP polling", l.addr)
 	}
 
-	sess.idleSince = time.Now()
+	l.onIdle()
 
 	// Возраст сессии считаем от установленного соединения: по его истечении
 	// выходим и подключаемся заново (см. idleSessionTTL).
-	expiry := time.NewTimer(idleSessionTTL)
+	expiry := time.NewTimer(l.ttl)
 	defer expiry.Stop()
+
+	// Предел на команду не для IDLE: она длится, пока её не остановят.
+	cmdTimeout := conn.Timeout
+	conn.Timeout = 0
+	defer func() { conn.Timeout = cmdTimeout }()
 
 	// Main IDLE/poll loop
 	for {
@@ -429,87 +475,124 @@ func (m *IdleManager) runIdleSession(ctx context.Context, account *models.Accoun
 			}
 		}()
 
-		// Wait for mailbox update, error, or shutdown
-		triggered := false
-		bye := ""
-	wait:
-		for {
+		// stopIdle завершает IDLE; молчащему на DONE серверу закрывает
+		// соединение — тогда idleDone вернётся с ошибкой.
+		stopIdle := func() {
+			close(stop)
 			select {
-			case <-ctx.Done():
-				close(stop)
+			case <-idleDone:
+			case <-time.After(l.doneTimeout):
+				l.logf("сервер не ответил на DONE за %v, соединение закрыто", l.doneTimeout)
+				_ = conn.Terminate()
 				<-idleDone
-				return nil
-
-			case <-expiry.C:
-				// Сессия отжила своё — закрываемся и переподключаемся, не
-				// дожидаясь ошибки, которой может и не быть никогда.
-				close(stop)
-				<-idleDone
-				m.accountLog(account.ID, "info", "плановое обновление IDLE-сессии (%v)", idleSessionTTL)
-				return errIdleRefresh
-
-			case upd := <-updates:
-				switch u := upd.(type) {
-				case *imapClient.MailboxUpdate:
-					triggered = true
-					break wait
-				case *imapClient.StatusUpdate:
-					if u.Status != nil && u.Status.Type == imap.StatusRespBye {
-						// Соединение библиотека уже закрыла; ошибку вернёт
-						// idleDone следующим, причину добавим к ней.
-						bye = statusText(u.Status)
-					}
-				}
-				// Ignore other update types, keep waiting
-
-			case err := <-idleDone:
-				// IDLE ended unexpectedly (connection lost)
-				if err != nil {
-					// Причину сервер называет в «* BYE …», но библиотека
-					// отдаёт его в Updates уже после закрытия соединения,
-					// а ошибка Idle — просто «connection closed». Без текста
-					// BYE не отличить решение сервера от обрыва TCP.
-					if bye == "" {
-						bye = byeReason(updates, 500*time.Millisecond)
-					}
-					if bye != "" {
-						return fmt.Errorf("idle: %w (server BYE: %s)", err, bye)
-					}
-					return fmt.Errorf("idle: %w (no BYE from server)", err)
-				}
-				// Idle returned nil without us closing stop — shouldn't happen, reconnect
-				return fmt.Errorf("idle returned unexpectedly")
 			}
 		}
 
-		// Stop IDLE so we can issue commands again
-		close(stop)
-		<-idleDone
+		// Wait for mailbox update, error, or shutdown
+		select {
+		case <-ctx.Done():
+			stopIdle()
+			return nil
 
-		// Drain any queued updates
-		drainUpdates(updates)
+		case <-expiry.C:
+			// Сессия отжила своё — закрываемся и переподключаемся, не
+			// дожидаясь ошибки, которой может и не быть никогда.
+			stopIdle()
+			l.logf("плановое обновление IDLE-сессии (%v)", l.ttl)
+			return errIdleRefresh
 
-		if triggered && m.syncCallback != nil {
-			m.accountLog(account.ID, "info", "new mail detected, triggering sync")
-			m.syncCallback(account)
+		case <-updates.mail:
+			// Stop IDLE so we can issue commands again
+			stopIdle()
+			// Всё, что пришло до начала синка, он и заберёт: второй
+			// сигнал из той же пачки (EXISTS + RECENT) не нужен.
+			select {
+			case <-updates.mail:
+			default:
+			}
+			l.logf("new mail detected, triggering sync")
+			l.onMail()
+
+		case err := <-idleDone:
+			// IDLE ended unexpectedly (connection lost)
+			if err == nil {
+				// Idle returned nil without us closing stop — shouldn't happen, reconnect
+				return fmt.Errorf("idle returned unexpectedly")
+			}
+			// Причину сервер называет в «* BYE …», а ошибка Idle — просто
+			// «connection closed». Без текста BYE не отличить решение
+			// сервера от обрыва TCP.
+			if bye := updates.byeReason(500 * time.Millisecond); bye != "" {
+				return fmt.Errorf("idle: %w (server BYE: %s)", err, bye)
+			}
+			return fmt.Errorf("idle: %w (no BYE from server)", err)
 		}
 	}
 }
 
-// byeReason ждёт до wait «* BYE» в уже прочитанных обновлениях и возвращает
-// его текст; прочие обновления выбрасывает — сессия всё равно закончена.
-func byeReason(ch <-chan imapClient.Update, wait time.Duration) string {
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
-	for {
-		select {
-		case upd := <-ch:
-			if su, ok := upd.(*imapClient.StatusUpdate); ok && su.Status != nil && su.Status.Type == imap.StatusRespBye {
-				return statusText(su.Status)
+// updateWatcher — непрерывный читатель обновлений соединения.
+//
+// Библиотека пишет в Updates из своего читателя сокета: если канал полон, он
+// встаёт, и ни одна команда больше не завершится. Поэтому читать надо всё
+// время жизни соединения, а не только пока цикл ждёт событий. Раньше, пока
+// цикл ждал завершения IDLE, канал на 16 мест никто не читал, и пачка
+// обновлений (удалили или пометили много писем разом) вешала наблюдателя
+// навсегда — без ошибок в журнале, с почтой только по резервному синку.
+type updateWatcher struct {
+	mail   chan struct{} // ёмкость 1: «в ящике что-то изменилось»
+	closed chan struct{} // соединение закончилось, bye больше не изменится
+	bye    string        // читать только после closed
+}
+
+// watchUpdates подключает читателя к соединению; он живёт до его закрытия.
+func watchUpdates(conn *imapClient.Client) *updateWatcher {
+	w := &updateWatcher{mail: make(chan struct{}, 1), closed: make(chan struct{})}
+	ch := make(chan imapClient.Update, 16)
+	conn.Updates = ch
+	go func() {
+		defer close(w.closed)
+		for {
+			select {
+			case upd := <-ch:
+				w.handle(upd)
+			case <-conn.LoggedOut():
+				// Читатель сокета закончил — дочитываем остаток.
+				for {
+					select {
+					case upd := <-ch:
+						w.handle(upd)
+					default:
+						return
+					}
+				}
 			}
-		case <-deadline.C:
-			return ""
 		}
+	}()
+	return w
+}
+
+func (w *updateWatcher) handle(upd imapClient.Update) {
+	switch u := upd.(type) {
+	case *imapClient.MailboxUpdate:
+		select {
+		case w.mail <- struct{}{}:
+		default:
+		}
+	case *imapClient.StatusUpdate:
+		if u.Status != nil && u.Status.Type == imap.StatusRespBye {
+			w.bye = statusText(u.Status)
+		}
+	}
+}
+
+// byeReason — текст «* BYE» закончившегося соединения; "" — его не было или
+// соединение не закончилось за wait.
+func (w *updateWatcher) byeReason(wait time.Duration) string {
+	select {
+	case <-w.closed:
+		return w.bye
+	case <-time.After(wait):
+		return ""
 	}
 }
 
@@ -519,17 +602,6 @@ func statusText(st *imap.StatusResp) string {
 		return fmt.Sprintf("[%s] %s", st.Code, st.Info)
 	}
 	return st.Info
-}
-
-// drainUpdates empties the updates channel without blocking.
-func drainUpdates(ch <-chan imapClient.Update) {
-	for {
-		select {
-		case <-ch:
-		default:
-			return
-		}
-	}
 }
 
 // WatchedAccounts returns the number of accounts currently being watched.
