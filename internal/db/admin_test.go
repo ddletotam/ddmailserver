@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ddletotam/ddmailserver/internal/models"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -43,13 +44,24 @@ func TestAuthenticateProtocolRefusesAdmin(t *testing.T) {
 // alone does not reach it.
 func TestMailboxPrincipalSignIn(t *testing.T) {
 	db := requireTestDB(t)
-	var mailboxID int64
-	var address string
-	err := db.QueryRow(`SELECT m.id, m.local_part || '@' || d.domain FROM mailboxes m JOIN domains d ON d.id = m.domain_id
-		WHERE m.principal_id IS NULL AND m.enabled AND d.enabled AND d.verified LIMIT 1`).Scan(&mailboxID, &address)
+	// Свой домен и ящик, а не первый попавшийся: тесты других пакетов идут
+	// параллельно по той же базе, и чужому ящику своя учётка ломает вход.
+	tag := fmt.Sprintf("zzprincipal%d", time.Now().UnixNano())
+	owner, err := db.CreateUser(tag, "x", "", "")
 	if err != nil {
-		t.Skipf("no convertible mailbox in the test DB: %v", err)
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.DeleteUser(owner.ID) })
+	domain := &models.Domain{Domain: tag + ".test", UserID: owner.ID, Enabled: true, Verified: true}
+	if err := db.CreateDomain(domain); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM domains WHERE domain = $1`, domain.Domain) })
+	mailbox := &models.Mailbox{UserID: owner.ID, DomainID: domain.ID, LocalPart: "box", Enabled: true}
+	if err := db.CreateMailbox(mailbox); err != nil {
+		t.Fatal(err)
+	}
+	mailboxID, address := mailbox.ID, "box@"+domain.Domain
 	hash, _ := bcrypt.GenerateFromPassword([]byte("mailbox-pass-1"), bcrypt.MinCost)
 	u, err := db.CreateMailboxPrincipal(mailboxID, address, string(hash))
 	if err != nil {
