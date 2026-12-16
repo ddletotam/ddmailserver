@@ -21,6 +21,36 @@
         </div>
     </div>
 
+    {{range .Cards}}
+    <!-- Карточка сотрудника: правит каталог или администратор, сам человек — только фото -->
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header"><h3 class="card-title">Моя карточка — {{.Address}}</h3></div>
+            <div class="card-body d-flex gap-4 flex-wrap">
+                <div class="text-center">
+                    {{if .PhotoHash}}<img class="avatar avatar-xl" src="/api/settings/card/{{.MailboxID}}/photo?v={{.PhotoHash}}" alt="Фото">
+                    {{else}}<span class="avatar avatar-xl"><i class="ti ti-user"></i></span>{{end}}
+                    {{if .MayPhoto}}
+                    <div class="btn-list justify-content-center mt-2">
+                        <label class="btn btn-sm btn-outline-primary mb-0">Загрузить<input type="file" accept="image/*" hidden data-photo="/api/settings/card/{{.MailboxID}}/photo"></label>
+                        {{if .PhotoHash}}<button type="button" class="btn btn-sm btn-outline-danger" data-photo-delete="/api/settings/card/{{.MailboxID}}/photo">Удалить</button>{{end}}
+                    </div>
+                    {{end}}
+                </div>
+                <div>
+                    <div class="h3 mb-1">{{.DisplayName}}</div>
+                    <div>{{.JobTitle}}{{if and .JobTitle .Department}}, {{end}}{{.Department}}</div>
+                    {{if .Phone}}<div>Телефон: {{.Phone}}</div>{{end}}
+                    {{if .Mobile}}<div>Мобильный: {{.Mobile}} <span class="text-muted">({{if .ShowMobile}}виден коллегам{{else}}коллеги не видят{{end}})</span></div>{{end}}
+                    {{if .ManagerID}}<div>Руководитель: {{if .ManagerName}}{{.ManagerName}}{{else}}{{.ManagerAddress}}{{end}}</div>{{end}}
+                    <div class="text-muted small mt-2">Так вас видят коллеги. Данные {{if .Managed}}приходят из каталога компании{{else}}ведёт администратор организации{{end}}; нужно исправить — обратитесь к администратору.{{if and (not .MayPhoto) .PhotoHash}} Фото тоже из каталога.{{end}}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {{end}}
+    {{if .Cards}}<script src="/static/js/staff-photo.js"></script>{{end}}
+
     <!-- Language -->
     <div class="col-lg-6">
         <div class="card">

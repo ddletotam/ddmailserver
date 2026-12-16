@@ -242,8 +242,10 @@ func (s *Service) sync(ctx context.Context, orgID int64, l *db.DirectorySyncLog)
 	}
 
 	var details []string
+	defer func() { l.Details = strings.Join(details, "\n") }()
 	note := func(format string, a ...any) { details = append(details, fmt.Sprintf(format, a...)) }
 	seen := map[string]bool{}
+	added, updated := map[string]bool{}, map[string]bool{} // by GUID
 	for _, e := range entries {
 		if e.GUID == "" {
 			note("! %s: нет идентификатора (objectGUID/entryUUID) — пропущен", e.DN)
@@ -276,7 +278,7 @@ func (s *Service) sync(ctx context.Context, orgID int64, l *db.DirectorySyncLog)
 				note("! %s: %v", e.DN, err)
 				continue
 			}
-			l.Added++
+			added[e.GUID] = true
 			if e.Disabled {
 				note("+ %s (отключён в каталоге — заведён заблокированным)", e.Mail)
 			} else {
@@ -301,7 +303,7 @@ func (s *Service) sync(ctx context.Context, orgID int64, l *db.DirectorySyncLog)
 			note("! %s: %v", e.Mail, err)
 			continue
 		}
-		l.Updated++
+		updated[e.GUID] = true
 		switch {
 		case e.Disabled && !m.Blocked:
 			l.Blocked++
@@ -323,12 +325,13 @@ func (s *Service) sync(ctx context.Context, orgID int64, l *db.DirectorySyncLog)
 			continue
 		}
 		l.Blocked++
-		l.Updated++
+		updated[m.GUID] = true
 		s.revoke(m.UserID)
 		note("⊘ %s: нет в каталоге или вне фильтра — заблокирован", m.Address)
 	}
-	l.Details = strings.Join(details, "\n")
-	return nil
+	err = s.syncCards(orgID, entries, added, updated, note)
+	l.Added, l.Updated = len(added), len(updated)
+	return err
 }
 
 // Run synchronizes every enabled directory on its interval until ctx ends.

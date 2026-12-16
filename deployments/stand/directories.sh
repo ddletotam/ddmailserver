@@ -19,6 +19,8 @@
 #         kozlov (k.kozlov@lutik.test), belova (vera@lutik.test); пароль User-Pass-123
 set -euo pipefail
 tls="${XDG_CACHE_HOME:-$HOME/.cache}/builds/ddmail-stand/tls"
+# Маленький портрет (JPEG 48×48, нарисован) для проверки фото из каталога.
+photo='/9j/2wCEABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6QBHB4eKCMoTisrTqRuXW6kpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpP/AABEIADAAMAMBIgACEQEDEQH/xAGiAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+gEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/AKtFFFegcQUVuWekRLFm5XfIe2SAvtxT7jSLd4iIV8uTsckj6GsvbRvY09nK1zAopzo0bsjDDKcEe9NrUzCiipI4JpV3RxO4zjKqTQB1akMoZSCCMgjvS1gWk2oWsZjS3dlzkBo2OPpTri61K4iMZt3QHrtjYEj0rk9k77nT7TQo3ZDXczKQQZGII781FUr288alnhkVR1JUgVFXUtjnYVvaD/x5v/10P8hWDW9oP/Hm/wD10P8AIVnW+Eun8RpUUUVyHSU9X/5B0v4fzFc3XSav/wAg6X8P5iubrqo/Cc9Xc//Z'
 ad=ddmail-stand-ad
 ldap=ddmail-stand-ldap
 
@@ -85,6 +87,33 @@ up_ad() {
 		$x user disable blocked >/dev/null
 		$x domain passwordsettings set --account-lockout-threshold=5 >/dev/null
 	fi
+	# Карточки (этап 2): имя «Фамилия, Имя», телефоны, руководитель, фото.
+	# Повторный запуск возвращает их к этим значениям.
+	{
+		card_ad "Ivan Ivanov" "Иванов, Иван" "Инженер" "ИТ" 101 "+7 900 000-00-01" "Anna Petrova" "$photo"
+		card_ad "Anna Petrova" "Петрова, Анна" "Руководитель отдела" "ИТ" 100 "+7 900 000-00-02" "" ""
+		card_ad "Petr Sidorov" "Сидоров, Пётр" "Менеджер" "Продажи" 200 "" "Oleg Outov" ""
+	} | docker exec -i "$ad" /usr/local/samba/bin/ldbmodify -H /usr/local/samba/private/sam.ldb >/dev/null
+}
+
+# card_ad CN ФИО должность отдел телефон мобильный CN-руководителя фото(base64)
+card_ad() {
+	local base="OU=Staff,DC=romashka,DC=test"
+	printf 'dn: CN=%s,%s\nchangetype: modify\n' "$1" "$base"
+	attr() { # имя значение-в-base64; пустое значение удаляет атрибут
+		printf 'replace: %s\n' "$1"
+		[ -z "$2" ] || printf '%s:: %s\n' "$1" "$2"
+		printf -- '-\n'
+	}
+	b64() { printf %s "$1" | base64 -w0; }
+	attr displayName "$(b64 "$2")"
+	attr title "$(b64 "$3")"
+	attr department "$(b64 "$4")"
+	attr telephoneNumber "$(b64 "$5")"
+	attr mobile "$(b64 "$6")"
+	attr manager "$(b64 "${7:+CN=$7,$base}")"
+	attr thumbnailPhoto "$8"
+	printf '\n'
 }
 
 up_ldap() {
@@ -144,6 +173,28 @@ mail: vera@lutik.test
 userPassword: User-Pass-123
 EOF
 	fi
+	# Карточка (этап 2): DN руководителя записан в другом написании.
+	docker exec -i "$ldap" ldapmodify -x -H ldap://localhost -D cn=admin,dc=lutik,dc=test -w Stand-Admin-1 >/dev/null <<EOF
+dn: uid=kozlov,ou=people,dc=lutik,dc=test
+changetype: modify
+replace: title
+title: Accountant
+-
+replace: ou
+ou: Finance
+-
+replace: telephoneNumber
+telephoneNumber: 301
+-
+replace: mobile
+mobile: +7 900 000-00-03
+-
+replace: manager
+manager: UID=belova, OU=People, DC=lutik, DC=test
+-
+replace: jpegPhoto
+jpegPhoto:: $photo
+EOF
 }
 
 case "${1:-}" in

@@ -1,0 +1,152 @@
+{{define "content"}}
+<div class="row row-cards">
+    <div class="col-12">
+        <h2 class="page-title">Сотрудники и ресурсы — {{.OrgName}}</h2>
+        <div class="text-muted">
+            Карточки сотрудников, общие ящики, переговорки и оборудование. Карточки сотрудников из AD/LDAP заполняет
+            <a href="/admin/organizations/{{.OrgID}}/directory">каталог</a>; остальных вы ведёте здесь.
+            Ящик сотруднику без каталога создаётся на странице <a href="/admin/domains">доменов</a>.
+        </div>
+    </div>
+
+    <div class="col-12">
+        <div class="card">
+            <div class="card-body">
+                <form method="get" class="row g-2">
+                    <div class="col-md"><input type="search" name="q" class="form-control" value="{{.Query}}" placeholder="Имя, адрес, должность, телефон"></div>
+                    <div class="col-md-auto">
+                        <select name="type" class="form-select">
+                            <option value="">Все типы</option>
+                            {{range $k, $v := .Types}}<option value="{{$k}}" {{if eq $k $.Type}}selected{{end}}>{{$v}}</option>{{end}}
+                        </select>
+                    </div>
+                    {{if .Departments}}
+                    <div class="col-md-auto">
+                        <select name="department" class="form-select">
+                            <option value="">Все отделы</option>
+                            {{range .Departments}}<option value="{{.}}" {{if eq . $.Department}}selected{{end}}>{{.}}</option>{{end}}
+                        </select>
+                    </div>
+                    {{end}}
+                    <div class="col-md-auto"><button type="submit" class="btn btn-primary">Найти</button></div>
+                </form>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm table-vcenter card-table">
+                    <thead><tr><th></th><th>Имя</th><th>Тип</th><th>Должность, отдел</th><th>Телефоны</th><th>Руководитель</th><th></th></tr></thead>
+                    <tbody>
+                    {{range .Rows}}
+                    <tr {{if or .Blocked (not .Enabled)}}class="text-muted"{{end}}>
+                        <td class="w-1">{{if .PhotoHash}}<img class="avatar avatar-sm" loading="lazy" src="/api/admin/organizations/{{.OrgID}}/staff/{{.MailboxID}}/photo?v={{.PhotoHash}}" alt="">{{else}}<span class="avatar avatar-sm"><i class="ti {{if eq .Type "room"}}ti-door{{else if eq .Type "equipment"}}ti-device-desktop{{else if eq .Type "shared"}}ti-inbox{{else}}ti-user{{end}}"></i></span>{{end}}</td>
+                        <td><a href="/admin/organizations/{{.OrgID}}/staff/{{.MailboxID}}">{{.DisplayName}}</a><div class="small text-muted">{{.Address}}</div></td>
+                        <td>{{.TypeName}}
+                            {{if .Managed}}<span class="badge bg-blue-lt">каталог</span>{{end}}
+                            {{if .Blocked}}<span class="badge bg-red-lt" title="Коллеги не видят">заблокирован</span>{{end}}
+                            {{if not .Enabled}}<span class="badge bg-red-lt">отключён</span>{{end}}</td>
+                        <td>{{if eq .Type "person"}}{{.JobTitle}}<div class="small text-muted">{{.Department}}</div>{{else}}{{if .Capacity}}мест: {{.Capacity}}{{end}}{{if .Floor}} этаж: {{.Floor}}{{end}}{{end}}</td>
+                        <td>{{.Phone}}{{if .Mobile}}<div class="small">{{.Mobile}}{{if not $.ShowMobile}} <span class="text-muted">(скрыт)</span>{{end}}</div>{{end}}</td>
+                        <td>{{if .ManagerID}}{{if .ManagerName}}{{.ManagerName}}{{else}}{{.ManagerAddress}}{{end}}{{end}}</td>
+                        <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="/admin/organizations/{{.OrgID}}/staff/{{.MailboxID}}">{{if .Managed}}Открыть{{else}}Изменить{{end}}</a></td>
+                    </tr>
+                    {{else}}
+                    <tr><td colspan="7" class="text-muted">{{if .Total}}Ничего не нашлось.{{else}}Пока никого.{{end}}</td></tr>
+                    {{end}}
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer text-muted small">Показано {{len .Rows}} из {{.Total}}</div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card">
+            <div class="card-header"><h3 class="card-title">Добавить общий ящик, переговорку или оборудование</h3></div>
+            <div class="card-body">
+                {{if .Domains}}
+                <form id="resource-form">
+                    <div class="row g-2">
+                        <div class="col-md-5">
+                            <label class="form-label">Тип</label>
+                            <select name="type" class="form-select" id="resource-type">
+                                <option value="room">Переговорка</option>
+                                <option value="equipment">Оборудование</option>
+                                <option value="shared">Общий ящик</option>
+                            </select>
+                        </div>
+                        <div class="col-md-7">
+                            <label class="form-label">Название</label>
+                            <input type="text" name="full_name" class="form-control" maxlength="256" required>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label">Адрес</label>
+                            <div class="input-group">
+                                <input type="text" name="local_part" class="form-control" maxlength="64" placeholder="room-1" required>
+                                <span class="input-group-text">@</span>
+                                <select name="domain_id" class="form-select">{{range .Domains}}<option value="{{.ID}}">{{.Domain}}</option>{{end}}</select>
+                            </div>
+                        </div>
+                        <div class="col-6" data-for="room"><label class="form-label">Вместимость</label><input type="number" name="capacity" min="0" max="10000" class="form-control"></div>
+                        <div class="col-6" data-for="room equipment"><label class="form-label">Этаж</label><input type="text" name="floor" maxlength="64" class="form-control"></div>
+                        <div class="col-12"><label class="form-label">Описание</label><textarea name="description" rows="2" maxlength="2000" class="form-control" placeholder="Проектор, доска, видеосвязь"></textarea></div>
+                    </div>
+                    <button type="submit" class="btn btn-primary mt-3">Добавить</button>
+                    <div id="resource-result" class="mt-2 text-danger"></div>
+                </form>
+                <div class="text-muted small mt-2">Войти в такой ящик нельзя: пароля у него нет. Бронирование и совместная работа с общим ящиком появятся на следующих этапах.</div>
+                {{else}}<div class="text-muted">Сначала подтвердите домен организации.</div>{{end}}
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card">
+            <div class="card-header"><h3 class="card-title">Что видят коллеги</h3></div>
+            <div class="card-body">
+                <label class="form-check">
+                    <input type="checkbox" class="form-check-input" id="show-mobile" {{if .ShowMobile}}checked{{end}}>
+                    <span class="form-check-label">Показывать сотрудникам мобильные телефоны коллег</span>
+                </label>
+                <div class="text-muted small mt-2">В каталоге мобильный часто личный, поэтому по умолчанию он скрыт. Карточки — персональные данные (152-ФЗ):
+                    их видят только сотрудники этой организации, заблокированных коллеги не видят.</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    var base = '/api/admin/organizations/{{.OrgID}}';
+    function post(url, body) {
+        return fetch(url, { method: 'POST', credentials: 'same-origin', body: body }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (j) {
+                if (!r.ok) throw new Error((j && j.error) || r.statusText);
+                return j;
+            });
+        });
+    }
+    var form = document.getElementById('resource-form');
+    if (form) {
+        var type = document.getElementById('resource-type');
+        var sync = function () {
+            form.querySelectorAll('[data-for]').forEach(function (el) {
+                el.hidden = el.dataset.for.split(' ').indexOf(type.value) < 0;
+            });
+        };
+        type.addEventListener('change', sync);
+        sync();
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            post(base + '/staff', new FormData(form)).then(function () { location.reload(); })
+                .catch(function (err) { document.getElementById('resource-result').textContent = err.message; });
+        });
+    }
+    var box = document.getElementById('show-mobile');
+    box.addEventListener('change', function () {
+        var fd = new FormData();
+        fd.append('show', box.checked ? '1' : '0');
+        post(base + '/show-mobile', fd).then(function () { location.reload(); })
+            .catch(function (err) { alert(err.message); location.reload(); });
+    });
+})();
+</script>
+{{end}}

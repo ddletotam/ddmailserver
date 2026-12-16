@@ -924,6 +924,10 @@ func (s *Server) HandleDesktopSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Staff send under the name from their card unless they set their own
+	// (docs/corporate-plan.md, stage 2).
+	req.From = s.withStaffName(user.ID, req.From)
+
 	outboxMsg := &models.OutboxMessage{
 		UserID:    user.ID,
 		AccountID: accountID,

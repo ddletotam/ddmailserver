@@ -3,6 +3,7 @@
 // DB table with separate TTLs for hits and negative responses.
 //
 // Chain: CardDAV vCard PHOTO → Libravatar → Gravatar → BIMI → favicon.
+// Addresses on an organization's domains go another way, see staff().
 // Each source has a tight per-call timeout so a single slow miss can't stall
 // the whole chain.
 package avatar
@@ -49,7 +50,7 @@ const (
 type Result struct {
 	Data   []byte
 	MIME   string
-	Source string // "carddav" | "libravatar" | "gravatar" | "bimi" | "favicon" | "none"
+	Source string // "staff" | "carddav" | "libravatar" | "gravatar" | "bimi" | "favicon" | "none"
 }
 
 // IsEmpty reports whether the resolver tried every source and found nothing.
@@ -81,10 +82,28 @@ func (f *Fetcher) Get(ctx context.Context, userID int64, email string) (*Result,
 		return nil, errors.New("empty email")
 	}
 
-	// Cache first.
+	if f.db != nil {
+		d, err := f.db.GetDomainByName(domainOf(email))
+		if err != nil && !errors.Is(err, db.ErrDomainNotFound) {
+			// Unknown whether it is staff: ask nobody outside.
+			return nil, fmt.Errorf("avatar domain: %w", err)
+		}
+		if err == nil && d.OrganizationID != 0 {
+			return f.staff(ctx, userID, email)
+		}
+	}
+
+	// The viewer's own contact: not cached — the cache is shared, and a photo
+	// from one person's address book is not for the others.
+	if userID > 0 && f.db != nil {
+		if r := f.fromCardDAV(ctx, userID, email); r != nil {
+			return r, nil
+		}
+	}
+
 	if f.db != nil {
 		entry, err := f.db.GetAvatar(email)
-		if err == nil && entry != nil && !entry.Expired() {
+		if err == nil && entry != nil && !entry.Expired() && entry.Source != "carddav" { // older versions cached those
 			if len(entry.Data) > 0 {
 				return &Result{Data: entry.Data, MIME: entry.MIME, Source: entry.Source}, nil
 			}
@@ -93,33 +112,70 @@ func (f *Fetcher) Get(ctx context.Context, userID int64, email string) (*Result,
 		}
 	}
 
-	result := f.resolve(ctx, userID, email)
+	result := f.resolve(ctx, email)
 	f.cache(email, result)
 	return result, nil
 }
 
-// resolve walks the source chain. The first successful source wins.
-func (f *Fetcher) resolve(ctx context.Context, userID int64, email string) *Result {
-	domain := domainOf(email)
-
-	if userID > 0 && f.db != nil {
+// staff resolves an address on an organization's domain
+// (docs/corporate-plan.md, stage 2): the photo from the staff card — for the
+// same organization only — then the viewer's own contact, then the domain's
+// own picture. Never Libravatar or Gravatar: those would be told who works
+// there. The shared cache holds only the domain's picture; the first two
+// depend on who is asking.
+func (f *Fetcher) staff(ctx context.Context, userID int64, email string) (*Result, error) {
+	data, mime, err := f.db.ColleaguePhoto(userID, email)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 0 {
+		return &Result{Data: data, MIME: mime, Source: "staff"}, nil
+	}
+	if userID > 0 {
 		if r := f.fromCardDAV(ctx, userID, email); r != nil {
-			return r
+			return r, nil
 		}
 	}
+	entry, err := f.db.GetAvatar(email)
+	if err == nil && entry != nil && !entry.Expired() {
+		switch entry.Source { // anything else was cached before the domain had an organization
+		case "bimi", "favicon":
+			return &Result{Data: entry.Data, MIME: entry.MIME, Source: entry.Source}, nil
+		case "none":
+			return &Result{Source: "none"}, nil
+		}
+	}
+	result := f.fromDomain(ctx, domainOf(email))
+	if result == nil {
+		result = &Result{Source: "none"}
+	}
+	f.cache(email, result)
+	return result, nil
+}
+
+// fromDomain: the picture the domain itself publishes.
+func (f *Fetcher) fromDomain(ctx context.Context, domain string) *Result {
+	if domain == "" {
+		return nil
+	}
+	if r := f.fromBIMI(ctx, domain); r != nil {
+		return r
+	}
+	return f.fromFavicon(ctx, domain)
+}
+
+// resolve walks the public sources. The first successful source wins.
+func (f *Fetcher) resolve(ctx context.Context, email string) *Result {
+	domain := domainOf(email)
+
 	if r := f.fromLibravatar(ctx, email); r != nil {
 		return r
 	}
 	if r := f.fromGravatar(ctx, email); r != nil {
 		return r
 	}
-	if domain != "" {
-		if r := f.fromBIMI(ctx, domain); r != nil {
-			return r
-		}
-		if r := f.fromFavicon(ctx, domain); r != nil {
-			return r
-		}
+	if r := f.fromDomain(ctx, domain); r != nil {
+		return r
 	}
 	return &Result{Source: "none"}
 }

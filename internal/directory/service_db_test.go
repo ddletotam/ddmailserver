@@ -289,3 +289,73 @@ func TestSyncAndSignIn(t *testing.T) {
 		t.Errorf("taken address: %+v\n%s", l, l.Details)
 	}
 }
+
+// Карточка из каталога: поля, руководитель, фото (docs/corporate-plan.md, 2).
+func TestSyncCards(t *testing.T) {
+	e := newDirEnv(t)
+	jpg := append([]byte{0xff, 0xd8, 0xff, 0xe0}, make([]byte, 64)...)
+	boss := Entry{DN: "CN=Boss,OU=Staff,DC=x", GUID: "aaaaaaaa-1111-1111-1111-111111111111", Mail: "boss@" + e.d1, Name: "Boss"}
+	ivan := Entry{DN: "CN=Ivan,OU=Staff,DC=x", GUID: "bbbbbbbb-1111-1111-1111-111111111111", Mail: "ivan@" + e.d1, Name: "Иванов Иван",
+		JobTitle: "Инженер", Department: "ИТ", Phone: "101", Mobile: "+7 900", ManagerDN: "cn=boss, ou=staff, dc=x", Photo: jpg}
+	// Руководитель в ответе позже подчинённого.
+	e.dir.entries = []Entry{ivan, boss}
+	card := func(guid string) db.StaffCard {
+		t.Helper()
+		c, err := e.db.GetStaffCard(e.org.ID, e.staff()[guid].MailboxID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *c
+	}
+	if l := e.sync(); l.Added != 2 || l.Updated != 0 {
+		t.Fatalf("first sync: %+v\n%s", l, l.Details)
+	}
+	c := card(ivan.GUID)
+	if c.FullName != ivan.Name || c.JobTitle != "Инженер" || c.Department != "ИТ" || c.Phone != "101" || c.Mobile != "+7 900" ||
+		c.ManagerName != "Boss" || c.PhotoSource != db.PhotoFromDirectory || !c.Managed {
+		t.Fatalf("card: %+v", c)
+	}
+	if l := e.sync(); l.Updated != 0 || l.Details != "" {
+		t.Errorf("nothing changed, but: %+v\n%s", l, l.Details)
+	}
+
+	// Поля сменились и опустели, фото из каталога убрали.
+	ivan.JobTitle, ivan.Mobile, ivan.ManagerDN, ivan.Photo = "Ведущий инженер", "", "CN=Outsider,DC=x", nil
+	e.dir.entries = []Entry{ivan, boss}
+	l := e.sync()
+	c = card(ivan.GUID)
+	if l.Updated != 1 || c.JobTitle != "Ведущий инженер" || c.Mobile != "" || c.ManagerID != 0 || c.PhotoHash != "" {
+		t.Errorf("after change: %+v\n%+v", l, c)
+	}
+	if !strings.Contains(l.Details, "должность, мобильный, руководитель, фото") || strings.Contains(l.Details, "Ведущий") {
+		t.Errorf("log must name the fields, not the data:\n%s", l.Details)
+	}
+
+	// Своё фото сотрудника синхронизация не трогает, фото из каталога — главнее.
+	if err := e.db.SetStaffPhoto(c.MailboxID, []byte("own"), "image/jpeg", db.PhotoFromPerson); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	if c = card(ivan.GUID); c.PhotoSource != db.PhotoFromPerson {
+		t.Errorf("own photo lost: %+v", c)
+	}
+	ivan.Photo = []byte("GIF89a not for us")
+	e.dir.entries = []Entry{ivan, boss}
+	if l = e.sync(); !strings.Contains(l.Details, "фото в каталоге не подходит") || card(ivan.GUID).PhotoSource != db.PhotoFromPerson {
+		t.Errorf("unsuitable photo: %s", l.Details)
+	}
+	ivan.Photo = jpg
+	e.dir.entries = []Entry{ivan, boss}
+	e.sync()
+	if c = card(ivan.GUID); c.PhotoSource != db.PhotoFromDirectory {
+		t.Errorf("directory photo did not win: %+v", c)
+	}
+
+	// Каталог отключили — карточку дальше ведёт администратор.
+	if err := e.db.DeleteOrgDirectory(e.org.ID); err != nil {
+		t.Fatal(err)
+	}
+	if card(ivan.GUID).Managed {
+		t.Error("card still read-only without a directory")
+	}
+}

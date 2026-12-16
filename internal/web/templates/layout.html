@@ -65,6 +65,14 @@
                                 <span class="nav-link-title">Каталог</span>
                             </a>
                         </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/admin/organizations/{{.User.AdminOrgID}}/staff">
+                                <span class="nav-link-icon d-md-none d-lg-inline-block">
+                                    <i class="ti ti-users"></i>
+                                </span>
+                                <span class="nav-link-title">Сотрудники</span>
+                            </a>
+                        </li>
                         {{end}}
                         <li class="nav-item mt-auto">
                             <a class="nav-link text-muted" href="/logout">

@@ -696,12 +696,14 @@ func (s *Server) HandleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	data := struct {
 		PageData
 		Language string
+		Cards    []ownCard // the person's cards in their organization
 	}{
 		PageData: PageData{
 			Title: "Settings",
 			User:  user,
 		},
 		Language: language,
+		Cards:    s.ownCards(user.ID),
 	}
 
 	s.renderTemplate(w, "settings.html", data)

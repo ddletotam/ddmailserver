@@ -204,6 +204,8 @@ func (s *Server) setupRoutes() {
 	settingsAPI.HandleFunc("/password", s.HandleChangePassword).Methods("POST")
 	settingsAPI.HandleFunc("/language", s.HandleChangeLanguage).Methods("POST")
 	settingsAPI.HandleFunc("/account", s.HandleDeleteUserAccount).Methods("DELETE")
+	settingsAPI.HandleFunc("/card/{id}/photo", s.HandleOwnStaffPhoto).Methods("GET")
+	settingsAPI.HandleFunc("/card/{id}/photo", s.HandleSetOwnStaffPhoto).Methods("POST", "DELETE")
 	settingsAPI.HandleFunc("/oauth/google", s.HandleSaveGoogleOAuthSettings).Methods("POST")
 	settingsAPI.HandleFunc("/oauth/microsoft", s.HandleSaveMicrosoftOAuthSettings).Methods("POST")
 
@@ -251,6 +253,11 @@ func (s *Server) setupRoutes() {
 	adminAPI.HandleFunc("/organizations/{org}/directory", s.HandleAdminDeleteDirectory).Methods("DELETE")
 	adminAPI.HandleFunc("/organizations/{org}/directory/test", s.HandleAdminTestDirectory).Methods("POST")
 	adminAPI.HandleFunc("/organizations/{org}/directory/sync", s.HandleAdminSyncDirectory).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/staff", s.HandleAdminCreateResource).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/staff/{id}", s.HandleAdminSaveStaffCard).Methods("POST")
+	adminAPI.HandleFunc("/organizations/{org}/staff/{id}/photo", s.HandleAdminStaffPhoto).Methods("GET")
+	adminAPI.HandleFunc("/organizations/{org}/staff/{id}/photo", s.HandleAdminSetStaffPhoto).Methods("POST", "DELETE")
+	adminAPI.HandleFunc("/organizations/{org}/show-mobile", s.HandleAdminSetShowMobile).Methods("POST")
 	adminAPI.HandleFunc("/organizations/{org}/admins", s.HandleAdminCreateOrgAdmin).Methods("POST")
 	adminAPI.HandleFunc("/organizations/{org}/admins/{id}", s.HandleAdminDeleteOrgAdmin).Methods("DELETE")
 	adminAPI.HandleFunc("/domains", s.HandleAdminCreateDomain).Methods("POST")
@@ -415,6 +422,8 @@ func (s *Server) setupRoutes() {
 	web.Handle("/admin/domains", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminDomainsPage))).Methods("GET")
 	web.Handle("/admin/organizations", s.WebAdminMiddleware(s.serverAdminOnly(s.HandleAdminOrganizationsPage))).Methods("GET")
 	web.Handle("/admin/organizations/{org}/directory", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminDirectoryPage))).Methods("GET")
+	web.Handle("/admin/organizations/{org}/staff", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminStaffPage))).Methods("GET")
+	web.Handle("/admin/organizations/{org}/staff/{id}", s.WebAdminMiddleware(http.HandlerFunc(s.HandleAdminStaffCardPage))).Methods("GET")
 
 	// Domains (for MX server)
 

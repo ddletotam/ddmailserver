@@ -33,16 +33,12 @@ func (db *DB) GetAvatar(email string) (*AvatarCacheEntry, error) {
 	`, strings.ToLower(strings.TrimSpace(email)))
 
 	var e AvatarCacheEntry
-	var data sql.RawBytes
-	err := row.Scan(&e.Email, &e.Source, &data, &e.MIME, &e.FetchedAt, &e.TTLMS)
+	err := row.Scan(&e.Email, &e.Source, &e.Data, &e.MIME, &e.FetchedAt, &e.TTLMS)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get avatar: %w", err)
-	}
-	if data != nil {
-		e.Data = append([]byte(nil), data...) // RawBytes lifetime is per-row
 	}
 	return &e, nil
 }

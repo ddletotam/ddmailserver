@@ -1,0 +1,85 @@
+{{define "content"}}
+{{$photo := printf "/api/admin/organizations/%d/staff/%d/photo" .Card.OrgID .Card.MailboxID}}
+<div class="row row-cards">
+    <div class="col-12">
+        <h2 class="page-title">{{.Card.DisplayName}}</h2>
+        <div class="text-muted">{{.Card.Address}} · {{.TypeName}}
+            {{if .Card.Blocked}}<span class="badge bg-red-lt">заблокирован — коллеги не видят</span>{{end}}
+            <a href="/admin/organizations/{{.Card.OrgID}}/staff" class="ms-2">← к списку</a></div>
+    </div>
+
+    <div class="col-md-3">
+        <div class="card"><div class="card-body text-center">
+            {{if .Card.PhotoHash}}<img class="avatar avatar-xl" src="{{$photo}}?v={{.Card.PhotoHash}}" alt="Фото">
+            {{else}}<span class="avatar avatar-xl"><i class="ti ti-user"></i></span>{{end}}
+            <div class="btn-list justify-content-center mt-3">
+                {{if .EditPhoto}}<label class="btn btn-sm btn-outline-primary mb-0">Загрузить<input type="file" accept="image/*" hidden data-photo="{{$photo}}"></label>{{end}}
+                {{if and .Card.PhotoHash (or .EditPhoto (ne .Card.PhotoSource "directory"))}}<button type="button" class="btn btn-sm btn-outline-danger" data-photo-delete="{{$photo}}">Удалить</button>{{end}}
+            </div>
+            {{if eq .Card.PhotoSource "person"}}<div class="text-muted small mt-2">загружено сотрудником</div>{{end}}
+        </div></div>
+    </div>
+
+    <div class="col-md-9">
+        <div class="card"><div class="card-body">
+            {{if .Card.Managed}}
+            <div class="alert alert-info">Карточку ведёт каталог организации. Чтобы что-то исправить или дополнить, измените данные в нём — они придут со следующей синхронизацией.</div>
+            <dl class="row mb-0">
+                <dt class="col-sm-3">ФИО</dt><dd class="col-sm-9">{{or .Card.FullName "—"}}</dd>
+                <dt class="col-sm-3">Должность</dt><dd class="col-sm-9">{{or .Card.JobTitle "—"}}</dd>
+                <dt class="col-sm-3">Отдел</dt><dd class="col-sm-9">{{or .Card.Department "—"}}</dd>
+                <dt class="col-sm-3">Телефон</dt><dd class="col-sm-9">{{or .Card.Phone "—"}}</dd>
+                <dt class="col-sm-3">Мобильный</dt><dd class="col-sm-9">{{or .Card.Mobile "—"}}</dd>
+                <dt class="col-sm-3">Руководитель</dt><dd class="col-sm-9">{{if .Card.ManagerID}}<a href="/admin/organizations/{{.Card.OrgID}}/staff/{{.Card.ManagerID}}">{{or .Card.ManagerName .Card.ManagerAddress}}</a>{{else}}—{{end}}</dd>
+            </dl>
+            {{else}}
+            <form id="card-form">
+                <div class="row g-3">
+                    <div class="col-md-8"><label class="form-label">ФИО или название</label><input type="text" name="full_name" class="form-control" maxlength="256" value="{{.Card.FullName}}"></div>
+                    <div class="col-md-4"><label class="form-label">Тип</label>
+                        {{if .Card.UserID}}<input type="hidden" name="type" id="card-type" value="person"><input type="text" class="form-control" value="{{.TypeName}}" disabled>
+                        {{else}}<select name="type" id="card-type" class="form-select">{{range $k, $v := .Types}}<option value="{{$k}}" {{if eq $k $.Card.Type}}selected{{end}}>{{$v}}</option>{{end}}</select>{{end}}</div>
+                    <div class="col-md-6" data-for="person"><label class="form-label">Должность</label><input type="text" name="job_title" class="form-control" maxlength="256" value="{{.Card.JobTitle}}"></div>
+                    <div class="col-md-6" data-for="person"><label class="form-label">Отдел</label><input type="text" name="department" class="form-control" maxlength="256" value="{{.Card.Department}}"></div>
+                    <div class="col-md-6"><label class="form-label">Телефон</label><input type="text" name="phone" class="form-control" maxlength="64" value="{{.Card.Phone}}"></div>
+                    <div class="col-md-6" data-for="person"><label class="form-label">Мобильный</label><input type="text" name="mobile" class="form-control" maxlength="64" value="{{.Card.Mobile}}"></div>
+                    <div class="col-12" data-for="person"><label class="form-label">Руководитель (адрес)</label>
+                        <input type="text" name="manager" class="form-control" list="people" autocomplete="off" value="{{.Card.ManagerAddress}}">
+                        <datalist id="people">{{range .People}}<option value="{{.Address}}">{{.DisplayName}}</option>{{end}}</datalist></div>
+                    <div class="col-md-6" data-for="room"><label class="form-label">Вместимость</label><input type="number" name="capacity" min="0" max="10000" class="form-control" value="{{if .Card.Capacity}}{{.Card.Capacity}}{{end}}"></div>
+                    <div class="col-md-6" data-for="room equipment"><label class="form-label">Этаж</label><input type="text" name="floor" class="form-control" maxlength="64" value="{{.Card.Floor}}"></div>
+                    <div class="col-12" data-for="room equipment shared"><label class="form-label">Описание</label><textarea name="description" rows="3" maxlength="2000" class="form-control">{{.Card.Description}}</textarea></div>
+                </div>
+                <button type="submit" class="btn btn-primary mt-3">Сохранить</button>
+                <div id="card-result" class="mt-2"></div>
+            </form>
+            {{end}}
+        </div></div>
+    </div>
+</div>
+<script src="/static/js/staff-photo.js"></script>
+<script>
+(function () {
+    var form = document.getElementById('card-form');
+    if (!form) return;
+    var type = document.getElementById('card-type'), out = document.getElementById('card-result');
+    function sync() {
+        form.querySelectorAll('[data-for]').forEach(function (el) {
+            el.hidden = el.dataset.for.split(' ').indexOf(type.value) < 0;
+        });
+    }
+    type.addEventListener('change', sync);
+    sync();
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        fetch('/api/admin/organizations/{{.Card.OrgID}}/staff/{{.Card.MailboxID}}', { method: 'POST', credentials: 'same-origin', body: new FormData(form) })
+            .then(function (r) {
+                return r.json().catch(function () { return {}; }).then(function (j) {
+                    if (!r.ok) throw new Error((j && j.error) || r.statusText);
+                    out.className = 'mt-2 text-success'; out.textContent = 'Сохранено';
+                });
+            }).catch(function (err) { out.className = 'mt-2 text-danger'; out.textContent = err.message; });
+    });
+})();
+</script>
+{{end}}

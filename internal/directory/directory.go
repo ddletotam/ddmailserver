@@ -120,10 +120,22 @@ type Entry struct {
 	Login    string // userPrincipalName (AD), lower case; "" — none
 	Name     string
 	Disabled bool
+
+	// The card (docs/corporate-plan.md, stage 2); filled by Search only.
+	JobTitle   string
+	Department string
+	Phone      string
+	Mobile     string
+	ManagerDN  string
+	Photo      []byte `json:"-"`
 }
 
 type preset struct {
-	attrs      []string
+	attrs []string
+	// cardAttrs: only these personal data leave the directory, and only for
+	// the staff list — signing in does not need them.
+	cardAttrs  []string
+	card       func(*ldap.Entry, *Entry)
 	guid       func(*ldap.Entry) string
 	guidFilter func(guid string) (string, error)
 	login      func(*ldap.Entry) string
@@ -132,8 +144,13 @@ type preset struct {
 
 var presets = map[string]preset{
 	KindAD: {
-		attrs: []string{"objectGUID", "mail", "userPrincipalName", "displayName", "userAccountControl"},
-		guid:  func(e *ldap.Entry) string { return guidString(e.GetRawAttributeValue("objectGUID")) },
+		attrs:     []string{"objectGUID", "mail", "userPrincipalName", "displayName", "cn", "userAccountControl"},
+		cardAttrs: []string{"title", "department", "telephoneNumber", "mobile", "manager", "thumbnailPhoto"},
+		card: func(e *ldap.Entry, out *Entry) {
+			out.Department = cardText(e.GetAttributeValue("department"))
+			out.Photo = e.GetRawAttributeValue("thumbnailPhoto")
+		},
+		guid: func(e *ldap.Entry) string { return guidString(e.GetRawAttributeValue("objectGUID")) },
 		guidFilter: func(guid string) (string, error) {
 			raw, err := guidBytes(guid)
 			if err != nil {
@@ -152,8 +169,15 @@ var presets = map[string]preset{
 		},
 	},
 	KindLDAP: {
-		attrs: []string{"entryUUID", "mail", "cn", "displayName", "nsAccountLock", "pwdAccountLockedTime"},
-		guid:  func(e *ldap.Entry) string { return strings.ToLower(e.GetAttributeValue("entryUUID")) },
+		attrs:     []string{"entryUUID", "mail", "cn", "displayName", "nsAccountLock", "pwdAccountLockedTime"},
+		cardAttrs: []string{"title", "ou", "departmentNumber", "telephoneNumber", "mobile", "manager", "jpegPhoto"},
+		card: func(e *ldap.Entry, out *Entry) {
+			if out.Department = cardText(e.GetAttributeValue("ou")); out.Department == "" {
+				out.Department = cardText(e.GetAttributeValue("departmentNumber"))
+			}
+			out.Photo = e.GetRawAttributeValue("jpegPhoto")
+		},
+		guid: func(e *ldap.Entry) string { return strings.ToLower(e.GetAttributeValue("entryUUID")) },
 		guidFilter: func(guid string) (string, error) {
 			return "(entryUUID=" + ldap.EscapeFilter(guid) + ")", nil
 		},
@@ -175,9 +199,37 @@ func toEntry(p preset, e *ldap.Entry) Entry {
 		GUID:     p.guid(e),
 		Mail:     strings.ToLower(strings.TrimSpace(e.GetAttributeValue("mail"))),
 		Login:    strings.ToLower(strings.TrimSpace(p.login(e))),
-		Name:     name,
+		Name:     cardText(name),
 		Disabled: p.disabled(e),
 	}
+}
+
+func toCardEntry(p preset, e *ldap.Entry) Entry {
+	out := toEntry(p, e)
+	out.JobTitle = cardText(e.GetAttributeValue("title"))
+	out.Phone = cardText(e.GetAttributeValue("telephoneNumber"))
+	out.Mobile = cardText(e.GetAttributeValue("mobile"))
+	out.ManagerDN = e.GetAttributeValue("manager")
+	p.card(e, &out)
+	return out
+}
+
+// cardText makes a directory value one clean line of sane length.
+func cardText(s string) string {
+	s = strings.Join(strings.Fields(strings.ToValidUTF8(s, "")), " ")
+	if r := []rune(s); len(r) > 256 {
+		s = string(r[:256])
+	}
+	return s
+}
+
+// normDN makes two spellings of one DN equal (case, spaces around commas).
+func normDN(dn string) string {
+	parsed, err := ldap.ParseDN(dn)
+	if err != nil {
+		return strings.ToLower(strings.TrimSpace(dn))
+	}
+	return strings.ToLower(parsed.String())
 }
 
 // guidString renders AD's binary objectGUID the way AD tools show it
@@ -262,8 +314,9 @@ func Search(ctx context.Context, c *Config) ([]Entry, error) {
 	}
 	defer conn.Close()
 	req := ldap.NewSearchRequest(c.BaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-		c.UserFilter, p.attrs, nil)
-	res, err := conn.SearchWithPaging(req, 500)
+		c.UserFilter, append(append([]string(nil), p.attrs...), p.cardAttrs...), nil)
+	// Photos come along: a small page keeps one answer within the timeout.
+	res, err := conn.SearchWithPaging(req, 100)
 	if err != nil {
 		if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
 			// OpenLDAP отвечает так и на отсутствующий base DN, и на нехватку
@@ -274,7 +327,7 @@ func Search(ctx context.Context, c *Config) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(res.Entries))
 	for _, e := range res.Entries {
-		out = append(out, toEntry(p, e))
+		out = append(out, toCardEntry(p, e))
 	}
 	return out, nil
 }

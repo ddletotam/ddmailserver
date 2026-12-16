@@ -8,7 +8,8 @@ import (
 )
 
 // HandleDesktopAvatar resolves an avatar for the given email by walking the
-// source chain (CardDAV → Libravatar → Gravatar → BIMI → favicon) and
+// source chain (CardDAV → Libravatar → Gravatar → BIMI → favicon; for an
+// organization's addresses the staff photo first and no outside services) and
 // streams the image bytes back. Returns 204 No Content when nothing was
 // found so the client can fall back to its initial-bubble render without
 // treating it as an error.
@@ -45,6 +46,7 @@ func (s *Server) HandleDesktopAvatar(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", result.MIME)
 	w.Header().Set("Content-Length", strconv.Itoa(len(result.Data)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Avatar-Source", result.Source)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.WriteHeader(http.StatusOK)
