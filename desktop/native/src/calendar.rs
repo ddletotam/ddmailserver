@@ -464,8 +464,9 @@ pub(crate) fn apply_calendar_view(ui: &MainWindow, sh: &Shared) {
                 continue;
             }
             let color = color_for(e.calendar_id);
-            let writable =
-                cals.iter().find(|c| c.id == e.calendar_id).map(|c| c.can_write).unwrap_or(false);
+            // Перенос чужой встречи Яндекс молча теряет — не даём его начать.
+            let writable = e.movable
+                && cals.iter().find(|c| c.id == e.calendar_id).map(|c| c.can_write).unwrap_or(false);
             let att_count = e.attendees.len() as i32;
             let tentative = att_count >= 2
                 && e.attendees

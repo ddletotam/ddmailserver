@@ -572,7 +572,11 @@ impl MailProvider for NativeProvider {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("HTTP {status}: {body}"));
+            // Причина показывается человеку, поэтому без обёртки JSON.
+            let reason = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error")?.as_str().map(str::to_string));
+            return Err(reason.unwrap_or_else(|| format!("HTTP {status}: {body}")));
         }
         Ok(())
     }

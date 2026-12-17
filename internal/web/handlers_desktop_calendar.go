@@ -356,9 +356,12 @@ type DesktopCalendarEvent struct {
 	// and the identity it belongs to. Capabilities are advisory — the server
 	// re-checks on write and may still reject (see docs/unified-identity-
 	// aggregation.md).
-	Color         string `json:"color,omitempty"`
-	Editable      bool   `json:"editable"`
-	Deletable     bool   `json:"deletable"`
+	Color     string `json:"color,omitempty"`
+	Editable  bool   `json:"editable"`
+	Deletable bool   `json:"deletable"`
+	// Movable: a change of time will stick (see dropsGuestMoves). Separate from
+	// Editable, which also gates answering an invitation.
+	Movable       bool   `json:"movable"`
 	IdentityEmail string `json:"identity_email,omitempty"`
 }
 
@@ -676,8 +679,20 @@ func (s *Server) HandleDesktopCalendarEvents(w http.ResponseWriter, r *http.Requ
 
 	// Stamp each emitted event with its calendar's colour, write-capability
 	// and owning identity, so the source-blind client renders one calendar.
-	applyMeta := func(ev *DesktopCalendarEvent) {
+	identities := s.collectUserIdentityEmails(user)
+	srcByID := make(map[int64]*models.CalendarSource)
+	if sources, err := s.database.GetCalendarSourcesByUserID(user.ID); err == nil {
+		for _, src := range sources {
+			srcByID[src.ID] = src
+		}
+	}
+	selfByCal := make(map[int64]eventSelf, len(allCals))
+	for _, c := range allCals {
+		selfByCal[c.ID] = selfInCalendar(identities, c, srcByID[c.SourceID])
+	}
+	applyMeta := func(ev *DesktopCalendarEvent, organizer string, atts []*models.CalendarAttendee) {
 		if c := calByID[ev.CalendarID]; c != nil {
+			ev.Movable = c.CanWrite && !(dropsGuestMoves(srcByID[c.SourceID]) && selfByCal[c.ID].isGuest(organizer, atts))
 			ev.Color = c.Color
 			ev.Editable = c.CanWrite
 			ev.Deletable = c.CanWrite
@@ -719,7 +734,7 @@ func (s *Server) HandleDesktopCalendarEvents(w http.ResponseWriter, r *http.Requ
 					o.AlarmLeadMin = parseAlarmLeadMin(e.ICalData)
 					o.AlarmLeads = parseAlarmLeads(e.ICalData)
 					o.Extras = extras
-					applyMeta(&o)
+					applyMeta(&o, e.OrganizerEmail, atts)
 					out = append(out, o)
 				}
 			}
@@ -745,7 +760,7 @@ func (s *Server) HandleDesktopCalendarEvents(w http.ResponseWriter, r *http.Requ
 			AlarmLeads:     parseAlarmLeads(e.ICalData),
 			Extras:         extras,
 		}
-		applyMeta(&ev)
+		applyMeta(&ev, e.OrganizerEmail, atts)
 		out = append(out, ev)
 	}
 

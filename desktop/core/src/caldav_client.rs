@@ -523,6 +523,7 @@ fn parse_vevent(vevent: &str) -> Option<DesktopCalendarEvent> {
         color: String::new(),
         editable: false,
         deletable: false,
+        movable: true,
         identity_email: String::new(),
     })
 }

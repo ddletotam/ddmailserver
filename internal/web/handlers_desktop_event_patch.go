@@ -86,6 +86,18 @@ func (s *Server) HandleDesktopEventPatch(w http.ResponseWriter, r *http.Request)
 		scope = "all"
 	}
 
+	if src, _ := s.database.GetCalendarSourceByID(cal.SourceID); dropsGuestMoves(src) && req.changesTime(event, scope) {
+		attendees, err := s.database.GetAttendeesByEventID(event.ID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load attendees")
+			return
+		}
+		if selfInCalendar(s.collectUserIdentityEmails(user), cal, src).isGuest(event.OrganizerEmail, attendees) {
+			respondError(w, http.StatusForbidden, errGuestMove)
+			return
+		}
+	}
+
 	switch scope {
 	case "all":
 		if err := s.applyEditAll(event, &req); err != nil {

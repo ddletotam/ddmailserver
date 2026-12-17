@@ -164,3 +164,90 @@ func TestDesktopMoveSingleInstance(t *testing.T) {
 		t.Fatalf("reverse sync queue: %+v, %v", q, err)
 	}
 }
+
+func TestIsGuest(t *testing.T) {
+	cal := &models.Calendar{IdentityEmail: "Me@example.org"}
+	self := selfInCalendar(map[string]bool{"alias@example.org": true}, cal, &models.CalendarSource{CalDAVUsername: "login@example.org"})
+	guests := func(emails ...string) (out []*models.CalendarAttendee) {
+		for _, e := range emails {
+			out = append(out, &models.CalendarAttendee{Email: e})
+		}
+		return
+	}
+	for _, c := range []struct {
+		name, organizer string
+		attendees       []*models.CalendarAttendee
+		want            bool
+	}{
+		{"no organizer", "", nil, false},
+		{"mine by identity", "me@example.org", guests("boss@example.org"), false},
+		{"mine by alias", "ALIAS@example.org", guests("alias@example.org"), false},
+		{"guest by login", "boss@example.org", guests("boss@example.org", "Login@example.org"), true},
+		{"group calendar address", "x@group.example.org", guests("boss@example.org"), false},
+	} {
+		if got := self.isGuest(c.organizer, c.attendees); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+func TestDesktopGuestCannotMove(t *testing.T) {
+	e := newOrgEnv(t)
+	u, _ := e.person("guest", e.domA)
+	src := &models.CalendarSource{UserID: u.ID, Name: "t", SourceType: "caldav", CalDAVURL: "https://caldav.yandex.ru/c/",
+		CalDAVUsername: "login@example.org", IdentityEmail: "guest@" + e.domA.Domain}
+	if err := e.db.CreateCalendarSource(src); err != nil {
+		t.Fatal(err)
+	}
+	cal := &models.Calendar{SourceID: src.ID, UserID: u.ID, Name: "t", RemoteID: "/c/", CanWrite: true, ReverseSync: true, Enabled: true}
+	if err := e.db.CreateCalendar(cal); err != nil {
+		t.Fatal(err)
+	}
+	start := samara(t, "2026-01-08 12:00")
+	ev := &models.CalendarEvent{CalendarID: cal.ID, UID: "weekly", ICalData: weeklySeries, Summary: "Sync",
+		OrganizerEmail: "boss@example.org", DTStart: start, DTEnd: ptr(start + 3600_000), RRule: "FREQ=WEEKLY;BYDAY=TH"}
+	if err := e.db.CreateCalendarEvent(ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.CreateCalendarAttendee(&models.CalendarAttendee{EventID: ev.ID, Email: "login@example.org", PartStat: "ACCEPTED"}); err != nil {
+		t.Fatal(err)
+	}
+	patch := func(body map[string]any) (int, string) {
+		b, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		e.srv.HandleDesktopEventPatch(w, mux.SetURLVars(withUser(httptest.NewRequest("PATCH", "/x", bytes.NewReader(b)), u), map[string]string{"id": fmt.Sprint(ev.ID)}))
+		return w.Code, w.Body.String()
+	}
+	orig := samara(t, "2026-01-22 12:00")
+	for _, body := range []map[string]any{
+		{"scope": "single", "recurrence_id": orig, "dtstart": orig + 3600_000},
+		{"scope": "future", "recurrence_id": orig, "dtstart": orig + 3600_000},
+		{"scope": "all", "dtstart": start + 3600_000},
+	} {
+		if code, msg := patch(body); code != http.StatusForbidden || !strings.Contains(msg, errGuestMove) {
+			t.Errorf("%v: %d %s", body["scope"], code, msg)
+		}
+	}
+	if q, err := e.db.GetPendingCalendarEventSync(src.ID, 10); err != nil || len(q) != 0 {
+		t.Errorf("refused moves were queued: %v, %v", q, err)
+	}
+	// The card sends the times along with any other edit.
+	if code, msg := patch(map[string]any{"scope": "all", "description": "note", "dtstart": start, "dtend": start + 3600_000, "all_day": false}); code != http.StatusOK {
+		t.Errorf("edit without a move: %d %s", code, msg)
+	}
+	w := httptest.NewRecorder()
+	e.srv.HandleDesktopCalendarEvents(w, withUser(httptest.NewRequest("GET", fmt.Sprintf("/x?from=%d&to=%d", start, start+86400_000), nil), u))
+	var got []DesktopCalendarEvent
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 1 || got[0].Movable || !got[0].Editable {
+		t.Errorf("listing: %s", w.Body)
+	}
+
+	// Other sources are not known to lose the change, so nothing is refused.
+	src.CalDAVURL = "https://cal.invalid/"
+	if err := e.db.UpdateCalendarSource(src); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := patch(map[string]any{"scope": "single", "recurrence_id": orig, "dtstart": orig + 3600_000}); code != http.StatusOK {
+		t.Errorf("guest move outside Yandex: %d %s", code, msg)
+	}
+}

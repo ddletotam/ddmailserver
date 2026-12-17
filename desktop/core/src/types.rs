@@ -416,8 +416,17 @@ pub struct DesktopCalendarEvent {
     pub editable: bool,
     #[serde(default)]
     pub deletable: bool,
+    /// Сохранится ли смена времени: Яндекс теряет перенос чужой встречи,
+    /// отправленный не из его интерфейса, там `false`. Старый сервер
+    /// поля не присылает — тогда решает `editable`.
+    #[serde(default = "default_true")]
+    pub movable: bool,
     #[serde(default)]
     pub identity_email: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A task (VTODO), as the server's `/tasks` endpoint returns it.
