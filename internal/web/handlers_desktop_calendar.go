@@ -507,6 +507,7 @@ func overridesFromICal(master *models.CalendarEvent) ([]int64, []DesktopCalendar
 			CalendarID:   master.CalendarID,
 			UID:          master.UID,
 			Summary:      master.Summary,
+			Description:  master.Description,
 			Location:     master.Location,
 			Status:       master.Status,
 			RecurrenceID: recProp.Value,
@@ -514,6 +515,13 @@ func overridesFromICal(master *models.CalendarEvent) ([]int64, []DesktopCalendar
 		if p := ev.Props.Get(ical.PropSummary); p != nil {
 			if v, err := p.Text(); err == nil && v != "" {
 				o.Summary = v
+			}
+		}
+		// The client sends the description back when it moves the instance, so
+		// leaving it out here would erase it.
+		if p := ev.Props.Get(ical.PropDescription); p != nil {
+			if v, err := p.Text(); err == nil {
+				o.Description = v
 			}
 		}
 		if p := ev.Props.Get(ical.PropLocation); p != nil {

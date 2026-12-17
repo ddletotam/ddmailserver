@@ -636,6 +636,21 @@ pub(crate) fn apply_calendar_view(ui: &MainWindow, sh: &Shared) {
     }
 }
 
+/// Строка события под конкретным экземпляром серии. Перенесённые экземпляры
+/// приходят отдельными строками с тем же `id`, что и мастер: поиск по одному
+/// `id` брал бы название и описание соседней встречи.
+fn find_occurrence_row(
+    events: &[ddmail_core::types::DesktopCalendarEvent],
+    id: i32,
+    occ_start: i64,
+) -> Option<&ddmail_core::types::DesktopCalendarEvent> {
+    let same = || events.iter().filter(move |e| e.id as i32 == id);
+    same()
+        .find(|e| !e.recurrence_id.is_empty() && e.dtstart == occ_start)
+        .or_else(|| same().find(|e| e.recurrence_id.is_empty()))
+        .or_else(|| same().next())
+}
+
 /// Re-fire FetchCalendarEvents for the currently displayed week. Also
 /// flips `calendar-loading` on so the topbar shows a "Загрузка…" pill
 /// until the result lands.
@@ -810,7 +825,7 @@ pub(crate) fn wire_grid_editing(ui: &MainWindow, shared: &Rc<Shared>) {
         // Preserve the event's display fields.
         let (summary, description, location, all_day) = {
             let events = sh_gm.cal.calendar_events.borrow();
-            match events.iter().find(|e| e.id as i32 == id) {
+            match find_occurrence_row(&events, id, occ_start) {
                 Some(e) => {
                     (e.summary.clone(), e.description.clone(), e.location.clone(), e.all_day)
                 }
@@ -904,7 +919,7 @@ pub(crate) fn wire_grid_editing(ui: &MainWindow, shared: &Rc<Shared>) {
         }
         let (summary, description, location, all_day) = {
             let events = sh_gr.cal.calendar_events.borrow();
-            match events.iter().find(|e| e.id as i32 == id) {
+            match find_occurrence_row(&events, id, occ_start) {
                 Some(e) => {
                     (e.summary.clone(), e.description.clone(), e.location.clone(), e.all_day)
                 }

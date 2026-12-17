@@ -3,7 +3,9 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,10 +38,8 @@ type EventPatchRequest struct {
 //     instance being edited, then create a new event with a fresh UID whose
 //     DTSTART is the edited instance and whose RRULE continues from there.
 //     The two halves are separate UIDs — the cleanest cross-server split.
-//   - "single": not yet implemented. iCal allows per-instance overrides via
-//     a sibling VEVENT with RECURRENCE-ID inside the same ical_data, but the
-//     client-side RRULE expansion would also need to apply those overrides
-//     during occurrence generation. Tracked for a follow-up.
+//   - "single": write an override VEVENT (RECURRENCE-ID) for that one instance
+//     into the series' ical_data — see applyEditSingle.
 //
 // Read-only sources (ics_url / ics_import) reject the edit; the client hides
 // the edit button for those calendars but we still validate server-side.
@@ -82,8 +82,7 @@ func (s *Server) HandleDesktopEventPatch(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Non-recurring events: scope choice doesn't matter, treat as "all".
-	isRecurring := event.RRule != ""
-	if !isRecurring {
+	if event.RRule == "" && event.RecurrenceID == "" {
 		scope = "all"
 	}
 
@@ -109,9 +108,24 @@ func (s *Server) HandleDesktopEventPatch(w http.ResponseWriter, r *http.Request)
 		s.queueEventReverseSync(cal, newEvent, "create")
 
 	case "single":
-		respondError(w, http.StatusNotImplemented,
-			"editing a single instance isn't implemented yet — choose 'this and future' or 'all events'")
-		return
+		if req.RecurrenceID == 0 {
+			respondError(w, http.StatusBadRequest, "recurrence_id required for scope=single")
+			return
+		}
+		if !cal.CanWrite {
+			respondError(w, http.StatusForbidden, "calendar is read-only")
+			return
+		}
+		if err := s.applyEditSingle(event, &req); err != nil {
+			if errors.Is(err, errNoSuchInstance) {
+				respondError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			log.Printf("desktop event %d: edit single instance: %v", event.ID, err)
+			respondError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.queueEventReverseSync(cal, event, "update")
 
 	default:
 		respondError(w, http.StatusBadRequest, "scope must be all|single|future")

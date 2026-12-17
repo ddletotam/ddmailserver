@@ -1065,6 +1065,22 @@ pub(crate) fn handle_engine_result(ui: &MainWindow, res: engine::EngineResult) {
                     if sh.cal.pending_event_save.replace(false) {
                         ui.set_edit_busy(false);
                         ui.set_edit_error(format!("Сервер не принял событие: {e}").into());
+                    } else if let Some(reason) = e.strip_prefix("patch_event: ") {
+                        // Перенос или ресайз в сетке: карточки нет, показать
+                        // отказ больше негде. Перечитываем события — блок
+                        // уже мог быть сдвинут на экране заранее.
+                        toast_window::show(
+                            2, // amber
+                            0, // not tied to a calendar event
+                            "Событие не перенесено",
+                            &format!("Причина: {}", reason.chars().take(160).collect::<String>()),
+                            false,
+                            600,
+                            || {},
+                            || {},
+                            || {},
+                        );
+                        refetch_calendar_events(ui, sh);
                     }
                 }
             });
