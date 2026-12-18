@@ -21,7 +21,7 @@
     },
     "rustore": {
       "url": "https://www.rustore.ru/catalog/app/ru.letotam.ddmail",
-      "live": false
+      "live": true
     }
   },
   "desktop": {
